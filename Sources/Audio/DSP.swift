@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 
 /// Linear-interpolated read of a single channel buffer at a fractional frame index.
 /// Returns 0 when the index is out of `[0, frameCount-1]`.
@@ -23,4 +24,28 @@ func crossfadeGains(_ x: Double) -> (a: Float, b: Float) {
 /// Tempo percent (e.g. +8) -> playback rate multiplier (1.08). Vinyl-style: pitch and tempo move together.
 func rate(forTempoPercent percent: Double) -> Double {
     1.0 + percent / 100.0
+}
+
+/// Reduce a mono float buffer into min/max bins for waveform drawing.
+func computeWaveformBins(_ ptr: UnsafePointer<Float>, frameCount: Int, framesPerBin: Int) -> [WaveformBin] {
+    guard frameCount > 0, framesPerBin > 0 else { return [] }
+    let binCount = (frameCount + framesPerBin - 1) / framesPerBin
+    var bins = [WaveformBin]()
+    bins.reserveCapacity(binCount)
+    var start = 0
+    while start < frameCount {
+        let len = vDSP_Length(Swift.min(framesPerBin, frameCount - start))
+        var minV: Float = 0
+        var maxV: Float = 0
+        vDSP_minv(ptr + start, 1, &minV, len)
+        vDSP_maxv(ptr + start, 1, &maxV, len)
+        bins.append(WaveformBin(min: minV, max: maxV))
+        start += framesPerBin
+    }
+    return bins
+}
+
+/// Frames-per-bin for a target bins-per-second resolution.
+func framesPerBin(binsPerSecond: Double, sampleRate: Double) -> Int {
+    max(1, Int((sampleRate / binsPerSecond).rounded()))
 }
