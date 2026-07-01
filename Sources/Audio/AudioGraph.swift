@@ -42,8 +42,10 @@ final class AudioGraph: @unchecked Sendable {
 
     func stop() { engine.stop() }
 
+    deinit { NotificationCenter.default.removeObserver(self) }
+
     private func observeNotifications() {
-        #if os(iOS)
+        #if !targetEnvironment(macCatalyst) && os(iOS)
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleInterruption(_:)),
                        name: AVAudioSession.interruptionNotification, object: nil)
@@ -57,7 +59,7 @@ final class AudioGraph: @unchecked Sendable {
     }
 
     @objc private func handleRouteChange(_ note: Notification) {
-        #if os(iOS)
+        #if !targetEnvironment(macCatalyst) && os(iOS)
         guard let info = note.userInfo,
               let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
