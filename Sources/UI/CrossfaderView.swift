@@ -15,6 +15,7 @@ struct CrossfaderView: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { g in
+                guard w > 0 else { return }
                 value = min(max(g.location.x / w, 0), 1)
             })
         }

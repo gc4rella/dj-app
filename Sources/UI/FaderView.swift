@@ -19,6 +19,7 @@ struct FaderView: View {
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { g in
+                guard h > 0 else { return }
                 let frac = 1 - min(max(g.location.y / h, 0), 1)
                 value = range.lowerBound + Double(frac) * (range.upperBound - range.lowerBound)
             })
