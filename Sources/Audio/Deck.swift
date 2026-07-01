@@ -1,6 +1,13 @@
 import AVFAudio
 import Synchronization
 
+/// Immutable snapshot of the current track's raw pointers + length, published as one unit.
+private struct PlaybackSnapshot {
+    var left: UnsafePointer<Float>?
+    var right: UnsafePointer<Float>?
+    var frameCount: Int
+}
+
 /// Lock-free, allocation-free Bool with acquire/release ordering.
 /// Safe to read/write from the real-time audio render thread.
 /// (A wrapper class, mirroring `AtomicDouble`, is required because `Atomic<T>` is a
@@ -40,13 +47,14 @@ final class Deck: @unchecked Sendable {
     private let playhead = AtomicDouble(0)         // current frame index
     private let rateValue = AtomicDouble(1)
     private let playing = AtomicFlag(false)
-    private let frameCount = AtomicCount(0)
-    private let bufLBits = AtomicBits(0)           // UnsafePointer<Float> bit pattern, channel 0
-    private let bufRBits = AtomicBits(0)           // channel 1
+    private let frameCount = AtomicCount(0)         // UI-only: set on main thread, read by UI props
+    private let snapshotBits = AtomicBits(0)        // bit pattern of UnsafeMutablePointer<PlaybackSnapshot>, 0 = none
+    private let renderEpoch = AtomicCount(0)        // incremented once per render callback (audio thread is sole writer)
 
-    // Keep storage alive past the render thread (current + previous load).
-    private var currentBuffer: TrackBuffer?
-    private var previousBuffer: TrackBuffer?
+    // Main-thread-only bookkeeping for storage lifetime + reclamation.
+    private struct Live { let buffer: TrackBuffer; let snapshot: UnsafeMutablePointer<PlaybackSnapshot> }
+    private var live: [UInt: Live] = [:]            // keyed by published bits
+    private var retired: [(bits: UInt, epoch: Int)] = []
 
     init() {
         let eqUnit = AVAudioUnitEQ(numberOfBands: 3)
@@ -64,29 +72,34 @@ final class Deck: @unchecked Sendable {
                                    channels: AVAudioChannelCount(EngineFormat.channelCount),
                                    interleaved: false)!
 
-        // Capture only Atomics (classes / Sendable structs) — no per-call ARC of `self`'s buffers.
+        // Capture only Atomics (classes) — no per-call ARC of `self`'s buffers.
         let playhead = self.playhead
         let rateValue = self.rateValue
         let playing = self.playing
-        let frameCount = self.frameCount
-        let bufLBits = self.bufLBits
-        let bufRBits = self.bufRBits
+        let renderEpoch = self.renderEpoch
+        let snapshotBits = self.snapshotBits
 
         self.sourceNode = AVAudioSourceNode(format: format) { _, _, frames, abl in
             let ablPtr = UnsafeMutableAudioBufferListPointer(abl)
             let n = Int(frames)
-            let isPlaying = playing.load()
-            let count = frameCount.load()
-            let lRaw = UInt(bitPattern: 0) == bufLBits.load() ? nil
-                : UnsafePointer<Float>(bitPattern: bufLBits.load())
-            let rRaw = UnsafePointer<Float>(bitPattern: bufRBits.load())
 
-            if !isPlaying || count == 0 || lRaw == nil {
+            // Advance render epoch (audio thread is the sole writer) — used for safe reclamation.
+            renderEpoch.store(renderEpoch.load() &+ 1)
+
+            let isPlaying = playing.load()
+            let sBits = snapshotBits.load()
+            guard isPlaying, sBits != 0,
+                  let snapPtr = UnsafePointer<PlaybackSnapshot>(bitPattern: sBits) else {
                 for b in ablPtr { memset(b.mData, 0, Int(b.mDataByteSize)) }
                 return noErr
             }
-            let left = lRaw!
-            let right = rRaw ?? lRaw!
+            let snap = snapPtr.pointee          // POD copy: tear-free (single atomic pointer publication)
+            let count = snap.frameCount
+            guard count > 0, let left = snap.left else {
+                for b in ablPtr { memset(b.mData, 0, Int(b.mDataByteSize)) }
+                return noErr
+            }
+            let right = snap.right ?? left
             let rate = rateValue.load()
             var pos = playhead.load()
 
@@ -94,10 +107,7 @@ final class Deck: @unchecked Sendable {
             let out1 = ablPtr.count > 1 ? ablPtr[1].mData!.assumingMemoryBound(to: Float.self) : out0
 
             for i in 0..<n {
-                if pos > Double(count - 1) {
-                    out0[i] = 0; out1[i] = 0
-                    continue
-                }
+                if pos > Double(count - 1) { out0[i] = 0; out1[i] = 0; continue }
                 out0[i] = interpolatedSample(left, frameCount: count, at: pos)
                 out1[i] = interpolatedSample(right, frameCount: count, at: pos)
                 pos += rate
@@ -108,21 +118,52 @@ final class Deck: @unchecked Sendable {
         }
     }
 
-    // MARK: - Main-thread control
-
-    /// Replace the deck's audio. Stops playback first so the render thread sees silence during the swap.
-    func load(_ buffer: TrackBuffer) {
-        playing.store(false)
-        frameCount.store(0)   // render now outputs silence
-        previousBuffer = currentBuffer            // keep prior storage alive one load deep
-        currentBuffer = buffer
-        bufLBits.store(UInt(bitPattern: Int(bitPattern: buffer.channelPointer(0))))
-        bufRBits.store(UInt(bitPattern: Int(bitPattern: buffer.channelPointer(min(1, buffer.channelCount - 1)))))
-        playhead.store(0)
-        frameCount.store(buffer.frameCount)
+    deinit {
+        for (_, l) in live {
+            l.snapshot.deinitialize(count: 1)
+            l.snapshot.deallocate()
+        }
     }
 
-    func play()  { if currentBuffer != nil { playing.store(true) } }
+    // MARK: - Main-thread control
+
+    /// Replace the deck's audio. Publishes an immutable snapshot atomically; reclaims old
+    /// storage only after the render thread has cycled past it (epoch-gated), so there is no
+    /// tearing and no use-after-free even on rapid successive loads.
+    func load(_ buffer: TrackBuffer) {
+        let snap = UnsafeMutablePointer<PlaybackSnapshot>.allocate(capacity: 1)
+        snap.initialize(to: PlaybackSnapshot(
+            left: buffer.channelPointer(0),
+            right: buffer.channelPointer(min(1, buffer.channelCount - 1)),
+            frameCount: buffer.frameCount))
+        let bits = UInt(bitPattern: Int(bitPattern: snap))
+
+        playing.store(false)
+        playhead.store(0)
+        frameCount.store(buffer.frameCount)              // UI-only
+
+        let old = snapshotBits.load()                    // main thread is the sole writer of snapshotBits
+        snapshotBits.store(bits)                          // publish (release ordering in wrapper)
+        live[bits] = Live(buffer: buffer, snapshot: snap)
+        if old != 0 { retired.append((bits: old, epoch: renderEpoch.load())) }
+        drainRetired()
+    }
+
+    /// Free retired snapshots/buffers once the render thread has advanced ≥2 epochs past
+    /// the swap (a conservative grace period guaranteeing no in-flight render still holds them).
+    private func drainRetired() {
+        let now = renderEpoch.load()
+        retired.removeAll { entry in
+            guard now >= entry.epoch + 2 else { return false }
+            if let l = live.removeValue(forKey: entry.bits) {
+                l.snapshot.deinitialize(count: 1)
+                l.snapshot.deallocate()
+            }
+            return true
+        }
+    }
+
+    func play()  { if snapshotBits.load() != 0 { playing.store(true) } }
     func pause() { playing.store(false) }
     func cueToStart() { playhead.store(0) }
 
