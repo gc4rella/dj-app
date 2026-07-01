@@ -41,12 +41,21 @@ final class LibraryViewModel: ObservableObject {
 
     private func loadImported() -> [TrackRef] {
         guard let data = try? Data(contentsOf: manifestURL),
-              let refs = try? JSONDecoder().decode([TrackRef].self, from: data) else { return [] }
-        // Drop refs whose files vanished.
-        return refs.filter { FileManager.default.fileExists(atPath: $0.url.path) }
+              let names = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        // Files always live in supportDir; store filenames only so the manifest survives container-path changes.
+        return names.compactMap { name in
+            let url = supportDir.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            return TrackRef(id: name,
+                            title: url.deletingPathExtension().lastPathComponent,
+                            url: url, isBundled: false)
+        }
     }
 
     private func saveImported(_ refs: [TrackRef]) {
-        if let data = try? JSONEncoder().encode(refs) { try? data.write(to: manifestURL) }
+        let names = refs.map { $0.url.lastPathComponent }
+        if let data = try? JSONEncoder().encode(names) {
+            try? data.write(to: manifestURL, options: .atomic)
+        }
     }
 }
