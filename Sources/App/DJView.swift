@@ -16,6 +16,14 @@ struct DJView: View {
                 wrapper.deck.load(url: ref.url)
             }
         }
+        .overlay(alignment: .top) {
+            if let err = app.engineError {
+                Text(err)
+                    .font(.caption).foregroundStyle(.white)
+                    .padding(8).frame(maxWidth: .infinity)
+                    .background(.red.opacity(0.85))
+            }
+        }
     }
 
     private var regularLayout: some View {

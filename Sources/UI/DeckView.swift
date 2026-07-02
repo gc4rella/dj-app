@@ -7,6 +7,7 @@ struct DeckView: View {
     var body: some View {
         VStack(spacing: 10) {
             header
+            loadStatus
             PlatterView(positionSeconds: deck.positionSeconds,
                         isPlaying: deck.isPlaying, artwork: nil)
                 .frame(maxHeight: 240)
@@ -50,6 +51,17 @@ struct DeckView: View {
             KnobView(value: $deck.eqHigh, label: "HIGH")
             KnobView(value: $deck.eqMid, label: "MID")
             KnobView(value: $deck.eqLow, label: "LOW")
+        }
+    }
+
+    @ViewBuilder private var loadStatus: some View {
+        switch deck.loadState {
+        case .loading:
+            ProgressView().tint(.white)
+        case .failed(let msg):
+            Text(msg).font(.caption2).foregroundStyle(.red).lineLimit(2).multilineTextAlignment(.center)
+        default:
+            EmptyView()
         }
     }
 
