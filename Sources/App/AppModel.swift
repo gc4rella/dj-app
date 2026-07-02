@@ -24,6 +24,7 @@ final class AppModel: ObservableObject {
     }
 
     func startAudioAndTicker() {
+        guard displayLink == nil else { return }
         try? graph.start()
         #if os(iOS)
         let link = CADisplayLink(target: self, selector: #selector(tick))
