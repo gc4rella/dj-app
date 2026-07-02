@@ -14,7 +14,7 @@ struct LocalTrackSource: TrackSource {
     }
 
     private func bundledLoops() -> [TrackRef] {
-        ["house_124", "techno_128"].compactMap { name in
+        ["house_124", "techno_128", "deep_120", "funk_126"].compactMap { name in
             guard let url = Bundle.main.url(forResource: name, withExtension: "wav",
                                             subdirectory: "DemoLoops")
                 ?? Bundle.main.url(forResource: name, withExtension: "wav") else { return nil }
