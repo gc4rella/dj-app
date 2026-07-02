@@ -9,6 +9,8 @@ final class AppModel: ObservableObject {
     var mixer: MixerViewModel
     let library = LibraryViewModel()
 
+    @Published var engineError: String?
+
     #if os(iOS)
     private var displayLink: CADisplayLink?
     #else
@@ -25,7 +27,7 @@ final class AppModel: ObservableObject {
 
     func startAudioAndTicker() {
         guard displayLink == nil else { return }
-        try? graph.start()
+        do { try graph.start() } catch { engineError = "Audio engine failed to start: \(error.localizedDescription)" }
         #if os(iOS)
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)

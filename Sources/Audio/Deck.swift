@@ -1,4 +1,6 @@
 import AVFAudio
+import AudioToolbox
+import CoreAudio
 import Synchronization
 
 /// Immutable snapshot of the current track's raw pointers + length, published as one unit.
