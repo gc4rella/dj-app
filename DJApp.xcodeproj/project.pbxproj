@@ -51,7 +51,7 @@
 		AA0000000000000000000020 /* DJApp target */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = AA0000000000000000000050;
-			buildPhases = ( AA0000000000000000000060 );
+			buildPhases = ( AA0000000000000000000060, AA0000000000000000000062 );
 			fileSystemSynchronizedGroups = ( AA0000000000000000000030 );
 			name = DJApp; productName = DJApp;
 			productReference = AA0000000000000000000040; productType = "com.apple.product-type.application";
@@ -68,6 +68,7 @@
 
 		AA0000000000000000000060 /* Sources phase app */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		AA0000000000000000000061 /* Sources phase tests */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AA0000000000000000000062 /* Resources phase app */ = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 
 		AA0000000000000000000070 /* test->app dependency */ = {
 			isa = PBXTargetDependency; target = AA0000000000000000000020; targetProxy = AA0000000000000000000071;
