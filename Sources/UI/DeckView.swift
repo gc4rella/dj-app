@@ -2,56 +2,68 @@ import SwiftUI
 
 struct DeckView: View {
     @ObservedObject var deck: DeckViewModel
+    var compact: Bool = false
     var onBrowse: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: compact ? 6 : 10) {
             header
             loadStatus
             PlatterView(positionSeconds: deck.positionSeconds,
-                        isPlaying: deck.isPlaying, artwork: nil)
-                .frame(maxHeight: 240)
+                        isPlaying: deck.isPlaying, artwork: nil,
+                        size: compact ? 116 : 220)
             tempo
             eq
-            HStack(spacing: 14) {
-                TransportControls(deck: deck)
-                FaderView(value: $deck.volume, label: "VOL").frame(width: 44)
-            }
-            .frame(height: 90)
+            controls
         }
-        .padding(10)
+        .padding(compact ? 8 : 10)
+        .frame(maxWidth: .infinity)
         .background(Color(white: 0.08))
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
     private var header: some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(deck.metadata.title).font(.headline).foregroundStyle(.white).lineLimit(1)
-                Text(deck.metadata.artist).font(.caption).foregroundStyle(.gray).lineLimit(1)
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(deck.metadata.title)
+                    .font(compact ? .caption.weight(.semibold) : .headline)
+                    .foregroundStyle(.white).lineLimit(1)
+                if !compact {
+                    Text(deck.metadata.artist).font(.caption).foregroundStyle(.gray).lineLimit(1)
+                }
             }
-            Spacer()
-            Text(timeString).font(.system(.caption, design: .monospaced)).foregroundStyle(.green)
+            Spacer(minLength: 4)
+            Text(timeString)
+                .font(.system(compact ? .caption2 : .caption, design: .monospaced))
+                .foregroundStyle(.green)
             Button(action: onBrowse) { Image(systemName: "music.note.list") }
                 .foregroundStyle(.white)
         }
     }
 
     private var tempo: some View {
-        HStack {
-            Text("TEMPO").font(.caption2).foregroundStyle(.gray)
+        HStack(spacing: 4) {
+            if !compact { Text("TEMPO").font(.caption2).foregroundStyle(.gray) }
             Slider(value: $deck.tempoPercent, in: -8...8)
-            Text(String(format: "%+.1f%%", deck.tempoPercent))
+            Text(String(format: "%+.1f", deck.tempoPercent))
                 .font(.system(.caption2, design: .monospaced)).foregroundStyle(.white)
         }
     }
 
     private var eq: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: compact ? 6 : 18) {
             KnobView(value: $deck.eqHigh, label: "HIGH")
             KnobView(value: $deck.eqMid, label: "MID")
             KnobView(value: $deck.eqLow, label: "LOW")
         }
+    }
+
+    private var controls: some View {
+        HStack(spacing: compact ? 8 : 14) {
+            TransportControls(deck: deck)
+            FaderView(value: $deck.volume, label: "VOL").frame(width: compact ? 34 : 44)
+        }
+        .frame(height: compact ? 74 : 90)
     }
 
     @ViewBuilder private var loadStatus: some View {

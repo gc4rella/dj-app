@@ -37,10 +37,13 @@ struct DJView: View {
 
     private var compactLayout: some View {
         VStack(spacing: 8) {
-            waveStack.frame(height: 120)
-            DeckView(deck: app.deckA) { browsingDeck = app.deckA }
+            waveStack.frame(height: 96)
+            HStack(alignment: .top, spacing: 8) {
+                DeckView(deck: app.deckA, compact: true) { browsingDeck = app.deckA }
+                DeckView(deck: app.deckB, compact: true) { browsingDeck = app.deckB }
+            }
             crossfaderRow
-            DeckView(deck: app.deckB) { browsingDeck = app.deckB }
+            Spacer(minLength: 0)
         }
         .padding(8)
     }
