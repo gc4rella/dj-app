@@ -8,7 +8,12 @@ struct DJApp: App {
         WindowGroup {
             DJView()
                 .environmentObject(app)
-                .onAppear { app.startAudioAndTicker() }
+                .onAppear {
+                    app.startAudioAndTicker()
+                    #if DEBUG
+                    app.autoloadIfRequested()
+                    #endif
+                }
                 .preferredColorScheme(.dark)
         }
     }

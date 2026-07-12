@@ -26,6 +26,14 @@ func rate(forTempoPercent percent: Double) -> Double {
     1.0 + percent / 100.0
 }
 
+/// Playback rate used while the platter is being dragged. The audio head chases
+/// the finger's target in either direction, then settles to silence when caught up.
+@inline(__always)
+func scratchPlaybackRate(distanceFrames: Double) -> Double {
+    guard abs(distanceFrames) >= 0.5 else { return 0 }
+    return min(max(distanceFrames / 32, -12), 12)
+}
+
 /// Reduce a mono float buffer into min/max bins for waveform drawing.
 func computeWaveformBins(_ ptr: UnsafePointer<Float>, frameCount: Int, framesPerBin: Int) -> [WaveformBin] {
     guard frameCount > 0, framesPerBin > 0 else { return [] }

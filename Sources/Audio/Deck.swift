@@ -1,6 +1,7 @@
 import AVFAudio
 import AudioToolbox
 import CoreAudio
+import Darwin
 import Synchronization
 
 /// Immutable snapshot of the current track's raw pointers + length, published as one unit.
@@ -28,6 +29,8 @@ private final class AtomicCount: Sendable {
     init(_ value: Int) { self.value = Atomic(value) }
     func load() -> Int { value.load(ordering: .acquiring) }
     func store(_ newValue: Int) { value.store(newValue, ordering: .releasing) }
+    func increment() { value.wrappingAdd(1, ordering: .acquiringAndReleasing) }
+    func decrement() { value.wrappingAdd(-1, ordering: .acquiringAndReleasing) }
 }
 
 /// Lock-free, allocation-free UInt (used to smuggle raw pointer bit patterns) with
@@ -47,8 +50,16 @@ final class Deck: @unchecked Sendable {
 
     // Real-time state (read on the audio thread).
     private let playhead = AtomicDouble(0)         // current frame index
+    private let controlledPlayhead = AtomicDouble(0) // last main-thread playhead target
     private let rateValue = AtomicDouble(1)
     private let playing = AtomicFlag(false)
+    private let looping = AtomicFlag(false)
+    private let scratching = AtomicFlag(false)
+    private let scratchMoved = AtomicFlag(false)
+    private let scratchHandoffTarget = AtomicDouble(0)
+    private let scratchHandoffWriters = AtomicCount(0)
+    /// Invalidates in-flight render writes whenever main-thread control moves the playhead.
+    private let controlEpoch = AtomicCount(0)
     private let frameCount = AtomicCount(0)         // UI-only: set on main thread, read by UI props
     private let snapshotBits = AtomicBits(0)        // bit pattern of UnsafeMutablePointer<PlaybackSnapshot>, 0 = none
     private let renderEpoch = AtomicCount(0)        // incremented once per render callback (audio thread is sole writer)
@@ -76,8 +87,15 @@ final class Deck: @unchecked Sendable {
 
         // Capture only Atomics (classes) — no per-call ARC of `self`'s buffers.
         let playhead = self.playhead
+        let controlledPlayhead = self.controlledPlayhead
         let rateValue = self.rateValue
         let playing = self.playing
+        let looping = self.looping
+        let scratching = self.scratching
+        let scratchMoved = self.scratchMoved
+        let scratchHandoffTarget = self.scratchHandoffTarget
+        let scratchHandoffWriters = self.scratchHandoffWriters
+        let controlEpoch = self.controlEpoch
         let renderEpoch = self.renderEpoch
         let snapshotBits = self.snapshotBits
 
@@ -88,9 +106,12 @@ final class Deck: @unchecked Sendable {
             // Advance render epoch (audio thread is the sole writer) — used for safe reclamation.
             renderEpoch.store(renderEpoch.load() &+ 1)
 
+            let controlEpochAtStart = controlEpoch.load()
             let isPlaying = playing.load()
+            let isScratching = scratching.load()
             let sBits = snapshotBits.load()
-            guard isPlaying, sBits != 0,
+            guard controlEpochAtStart % 2 == 0,
+                  (isPlaying || isScratching), sBits != 0,
                   let snapPtr = UnsafePointer<PlaybackSnapshot>(bitPattern: sBits) else {
                 for b in ablPtr { memset(b.mData, 0, Int(b.mDataByteSize)) }
                 return noErr
@@ -103,19 +124,62 @@ final class Deck: @unchecked Sendable {
             }
             let right = snap.right ?? left
             let rate = rateValue.load()
+            let shouldLoop = looping.load()
             var pos = playhead.load()
 
             let out0 = ablPtr[0].mData!.assumingMemoryBound(to: Float.self)
             let out1 = ablPtr.count > 1 ? ablPtr[1].mData!.assumingMemoryBound(to: Float.self) : out0
 
             for i in 0..<n {
-                if pos > Double(count - 1) { out0[i] = 0; out1[i] = 0; continue }
+                let renderRate: Double
+                if isScratching {
+                    let target = min(max(0, scratchHandoffTarget.load()),
+                                     Double(count - 1))
+                    renderRate = scratchPlaybackRate(distanceFrames: target - pos)
+                    if renderRate == 0 {
+                        out0[i] = 0; out1[i] = 0
+                        continue
+                    }
+                } else {
+                    renderRate = rate
+                }
+                if shouldLoop, pos >= Double(count) {
+                    pos.formTruncatingRemainder(dividingBy: Double(count))
+                }
+                if pos > Double(count - 1) {
+                    if shouldLoop {
+                        let i0 = count - 1
+                        let fraction = Float(pos - Double(i0))
+                        out0[i] = left[i0] + (left[0] - left[i0]) * fraction
+                        out1[i] = right[i0] + (right[0] - right[i0]) * fraction
+                    } else {
+                        out0[i] = 0; out1[i] = 0
+                    }
+                    pos += renderRate
+                    continue
+                }
                 out0[i] = interpolatedSample(left, frameCount: count, at: pos)
                 out1[i] = interpolatedSample(right, frameCount: count, at: pos)
-                pos += rate
+                pos += renderRate
+                if isScratching {
+                    pos = min(max(0, pos), Double(count - 1))
+                }
             }
-            playhead.store(pos)
-            if pos > Double(count - 1) { playing.store(false) }
+            if controlEpoch.load() == controlEpochAtStart {
+                playhead.store(pos)
+                if !isScratching, scratching.load() {
+                    scratchHandoffWriters.increment()
+                    if scratching.load(), !scratchMoved.load() {
+                        scratchHandoffTarget.store(pos)
+                    }
+                    scratchHandoffWriters.decrement()
+                }
+                if controlEpoch.load() != controlEpochAtStart {
+                    playhead.store(controlledPlayhead.load())
+                } else if !isScratching, !shouldLoop, pos > Double(count - 1) {
+                    playing.store(false)
+                }
+            }
             return noErr
         }
     }
@@ -133,6 +197,7 @@ final class Deck: @unchecked Sendable {
     /// storage only after the render thread has cycled past it (epoch-gated), so there is no
     /// tearing and no use-after-free even on rapid successive loads.
     func load(_ buffer: TrackBuffer) {
+        beginControlUpdate()
         let snap = UnsafeMutablePointer<PlaybackSnapshot>.allocate(capacity: 1)
         snap.initialize(to: PlaybackSnapshot(
             left: buffer.channelPointer(0),
@@ -141,7 +206,11 @@ final class Deck: @unchecked Sendable {
         let bits = UInt(bitPattern: Int(bitPattern: snap))
 
         playing.store(false)
+        scratching.store(false)
+        controlledPlayhead.store(0)
         playhead.store(0)
+        scratchMoved.store(false)
+        scratchHandoffTarget.store(0)
         frameCount.store(buffer.frameCount)              // UI-only
 
         let old = snapshotBits.load()                    // main thread is the sole writer of snapshotBits
@@ -149,6 +218,7 @@ final class Deck: @unchecked Sendable {
         live[bits] = Live(buffer: buffer, snapshot: snap)
         if old != 0 { retired.append((bits: old, epoch: renderEpoch.load())) }
         drainRetired()
+        endControlUpdate()
     }
 
     /// Free retired snapshots/buffers once the render thread has advanced ≥2 epochs past
@@ -167,7 +237,64 @@ final class Deck: @unchecked Sendable {
 
     func play()  { if snapshotBits.load() != 0 { playing.store(true) } }
     func pause() { playing.store(false) }
-    func cueToStart() { playhead.store(0) }
+    func cueToStart() {
+        beginControlUpdate()
+        controlledPlayhead.store(0)
+        playhead.store(0)
+        endControlUpdate()
+    }
+    func setLooping(_ enabled: Bool) { looping.store(enabled) }
+
+    func beginScratch() {
+        let start = playhead.load()
+        scratchMoved.store(false)
+        scratchHandoffTarget.store(start)
+        scratching.store(true)
+        // Covers a callback that published before observing scratching. A callback
+        // that finishes later may still hand off its newer position until the first move.
+        scratchHandoffTarget.store(playhead.load())
+    }
+
+    @discardableResult
+    func scratch(bySeconds deltaSeconds: Double) -> Double {
+        if !scratchMoved.load() {
+            // Close the handoff before applying the first gesture delta. A callback
+            // already publishing its final normal-playback position finishes first;
+            // callbacks arriving later see scratchMoved and leave the target alone.
+            scratchMoved.store(true)
+            while scratchHandoffWriters.load() != 0 { sched_yield() }
+        }
+        let maxFrame = Double(max(0, frameCount.load() - 1))
+        let target = min(max(0, scratchHandoffTarget.load()
+                             + deltaSeconds * EngineFormat.sampleRate), maxFrame)
+        scratchHandoffTarget.store(target)
+        return target / EngineFormat.sampleRate
+    }
+
+    func endScratch() {
+        guard scratchMoved.load() else {
+            scratching.store(false)
+            return
+        }
+        scratching.store(false)
+        while scratchHandoffWriters.load() != 0 { sched_yield() }
+        let target = min(max(0, scratchHandoffTarget.load()),
+                         Double(max(0, frameCount.load() - 1)))
+        beginControlUpdate()
+        controlledPlayhead.store(target)
+        playhead.store(target)
+        endControlUpdate()
+    }
+
+    /// Jump the playhead (scrub/seek), invalidating any in-flight render write.
+    func seek(toSeconds seconds: Double) {
+        let maxFrame = Double(max(0, frameCount.load() - 1))
+        let target = min(max(0, seconds * EngineFormat.sampleRate), maxFrame)
+        beginControlUpdate()
+        controlledPlayhead.store(target)
+        playhead.store(target)
+        endControlUpdate()
+    }
 
     func setRate(_ r: Double) { rateValue.store(r) }
     func setEQ(low: Float, mid: Float, high: Float) {
@@ -175,7 +302,14 @@ final class Deck: @unchecked Sendable {
     }
     func setGain(_ g: Float) { gain.outputVolume = g }
 
+    /// Odd epochs mark a main-thread control transaction; the render thread never
+    /// publishes a playhead calculated across one of these transactions.
+    private func beginControlUpdate() { controlEpoch.store(controlEpoch.load() &+ 1) }
+    private func endControlUpdate() { controlEpoch.store(controlEpoch.load() &+ 1) }
+
     var isPlaying: Bool { playing.load() }
+    var isLooping: Bool { looping.load() }
+    var isScratching: Bool { scratching.load() }
     var currentFrame: Double { playhead.load() }
     var totalFrames: Int { frameCount.load() }
     var positionSeconds: Double { currentFrame / EngineFormat.sampleRate }

@@ -25,4 +25,12 @@ final class DSPTests: XCTestCase {
             XCTAssertEqual(v, 0.0, accuracy: 1e-6) // out of range -> silence
         }
     }
+
+    func testScratchPlaybackRateSupportsForwardReverseAndRest() {
+        XCTAssertEqual(scratchPlaybackRate(distanceFrames: 0.25), 0)
+        XCTAssertGreaterThan(scratchPlaybackRate(distanceFrames: 64), 0)
+        XCTAssertLessThan(scratchPlaybackRate(distanceFrames: -64), 0)
+        XCTAssertEqual(scratchPlaybackRate(distanceFrames: 10_000), 12)
+        XCTAssertEqual(scratchPlaybackRate(distanceFrames: -10_000), -12)
+    }
 }

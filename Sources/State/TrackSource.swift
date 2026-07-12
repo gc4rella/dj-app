@@ -14,11 +14,17 @@ struct LocalTrackSource: TrackSource {
     }
 
     private func bundledLoops() -> [TrackRef] {
-        ["house_124", "techno_128", "deep_120", "funk_126"].compactMap { name in
-            guard let url = Bundle.main.url(forResource: name, withExtension: "wav",
+        let bundled = [
+            (file: "midnight_house_124", title: "Midnight House"),
+            (file: "warehouse_techno_132", title: "Warehouse Techno"),
+            (file: "neon_garage_130", title: "Neon Garage"),
+            (file: "acid_rush_128", title: "Acid Rush")
+        ]
+        return bundled.compactMap { track in
+            guard let url = Bundle.main.url(forResource: track.file, withExtension: "wav",
                                             subdirectory: "DemoLoops")
-                ?? Bundle.main.url(forResource: name, withExtension: "wav") else { return nil }
-            return TrackRef(id: name, title: name.replacingOccurrences(of: "_", with: " "),
+                ?? Bundle.main.url(forResource: track.file, withExtension: "wav") else { return nil }
+            return TrackRef(id: track.file, title: track.title,
                             url: url, isBundled: true)
         }
     }

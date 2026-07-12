@@ -18,6 +18,17 @@ final class TrackLoaderTests: XCTestCase {
         XCTAssertGreaterThan(loaded.bins.count, 300)
     }
 
+    func testBPMFromTrackName() {
+        XCTAssertEqual(bpm(fromTrackName: "house_124"), 124)
+        XCTAssertEqual(bpm(fromTrackName: "deep_120"), 120)
+        XCTAssertEqual(bpm(fromTrackName: "my_song_98"), 98)
+        XCTAssertNil(bpm(fromTrackName: "house124"))      // no underscore separator
+        XCTAssertNil(bpm(fromTrackName: "house_124_mix")) // digits not at end
+        XCTAssertNil(bpm(fromTrackName: "take_2"))        // single digit: not a BPM
+        XCTAssertNil(bpm(fromTrackName: "song_999"))      // outside sane range
+        XCTAssertNil(bpm(fromTrackName: "plain"))
+    }
+
     func testThrowsOnMissingFile() async {
         let url = URL(fileURLWithPath: "/nonexistent/\(UUID().uuidString).wav")
         do {

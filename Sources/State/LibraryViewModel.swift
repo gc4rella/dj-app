@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class LibraryViewModel: ObservableObject {
     @Published private(set) var tracks: [TrackRef] = []
+    @Published private(set) var importError: String?
 
     private let supportDir: URL
     private let manifestURL: URL
@@ -36,7 +37,23 @@ final class LibraryViewModel: ObservableObject {
             imported.append(ref)
             saveImported(imported)
             reload()
-        } catch { /* surfaced by absence of new row; non-fatal */ }
+            importError = nil
+        } catch {
+            importError = error.localizedDescription
+        }
+    }
+
+    func dismissImportError() { importError = nil }
+
+    /// Remove an imported track: delete the copied file and drop it from the manifest.
+    /// Bundled demo tracks can't be removed.
+    func removeImported(_ ref: TrackRef) {
+        guard !ref.isBundled else { return }
+        try? FileManager.default.removeItem(at: ref.url)
+        var imported = loadImported()
+        imported.removeAll { $0.id == ref.id }
+        saveImported(imported)
+        reload()
     }
 
     private func loadImported() -> [TrackRef] {

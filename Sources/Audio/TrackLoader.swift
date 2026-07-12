@@ -4,6 +4,13 @@ import Foundation
 struct TrackMetadata: Equatable, Sendable {
     var title: String
     var artist: String
+    var bpm: Double?
+
+    init(title: String, artist: String, bpm: Double? = nil) {
+        self.title = title
+        self.artist = artist
+        self.bpm = bpm
+    }
 }
 
 struct LoadedTrack: Sendable {
@@ -13,7 +20,24 @@ struct LoadedTrack: Sendable {
     var durationSeconds: Double { buffer.durationSeconds }
 }
 
-enum TrackLoadError: Error { case decodeFailed, emptyFile }
+enum TrackLoadError: Error, LocalizedError {
+    case decodeFailed, emptyFile
+    var errorDescription: String? {
+        switch self {
+        case .decodeFailed: "Couldn't decode this file. Unsupported or corrupt audio."
+        case .emptyFile: "This file contains no audio."
+        }
+    }
+}
+
+/// Best-effort BPM from a `name_128`-style filename suffix (how the bundled
+/// demo loops encode their tempo). Rejects values outside a sane DJ range.
+func bpm(fromTrackName name: String) -> Double? {
+    guard let match = name.range(of: #"_(\d{2,3})$"#, options: .regularExpression),
+          let value = Double(name[match].dropFirst()), (40...220).contains(value)
+    else { return nil }
+    return value
+}
 
 enum TrackLoader {
     /// Decode any AVAudioFile-readable file, resample to the engine format, and compute waveform bins.
@@ -72,7 +96,8 @@ enum TrackLoader {
 
             let name = url.deletingPathExtension().lastPathComponent
             return LoadedTrack(buffer: track, bins: bins,
-                               metadata: TrackMetadata(title: name, artist: "Unknown"))
+                               metadata: TrackMetadata(title: name, artist: "Unknown",
+                                                       bpm: bpm(fromTrackName: name)))
         }.value
     }
 }
