@@ -1,4 +1,10 @@
 .DS_Store
+
+# Xcode build products and per-user state
 build/
 DerivedData/
 *.xcuserstate
+**/xcuserdata/
+
+# Local assistant/editor configuration
+.claude/

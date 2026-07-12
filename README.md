@@ -1,0 +1,81 @@
+# DJApp
+
+DJApp is a native SwiftUI two-deck DJ mixer for iPhone, iPad, and macOS. It has a custom real-time audio engine, bundled club loops, local track importing, beat detection and sync, waveform seeking, looping, cue controls, and audible platter scratching.
+
+## Features
+
+- Two independent decks with play/pause, cue, loop, tempo, volume, and three-band EQ controls
+- Equal-power crossfader and per-deck gain
+- Waveforms with playhead, cue point, and detected beat-grid markers
+- BPM detection and tempo/phase sync
+- Forward and reverse audible scratching from the platter
+- Four procedurally generated, royalty-free demo loops loaded on first launch
+- Local audio import with persisted library entries
+- Adaptive layouts for compact and wide screens
+- Separate YouTube video and playlist player for listening and discovery
+
+The YouTube player is intentionally separate from the mixer. YouTube audio is not decoded into the decks, so it cannot be scratched, tempo-adjusted, EQed, or crossfaded with local tracks.
+
+## Requirements
+
+- Xcode 16 or later
+- iOS 18 or later, or macOS 15 or later
+- Swift 6
+
+DJApp uses Apple frameworks only and has no third-party package dependencies.
+
+## Getting started
+
+1. Open `DJApp.xcodeproj` in Xcode.
+2. Select the `DJApp` scheme and an iPhone, iPad, or Mac destination.
+3. Build and run.
+
+The first two bundled loops are loaded into decks A and B automatically. Open the library from either deck to choose another bundled loop or import a local audio file.
+
+## Testing
+
+Run the complete macOS test suite from the command line:
+
+```sh
+xcodebuild \
+  -project DJApp.xcodeproj \
+  -scheme DJApp \
+  -destination 'platform=macOS' \
+  test
+```
+
+The tests cover audio-buffer handling, DSP helpers, crossfading, waveform binning, track loading, demo-loop generation, beat-grid analysis, sync behavior, scratching, and YouTube URL parsing.
+
+## Demo loops
+
+The bundled WAV files are generated deterministically by `DemoLoopGenerator`. To regenerate them from the repository root:
+
+```sh
+swiftc \
+  Sources/Audio/TrackBuffer.swift \
+  Sources/Audio/DemoLoopGenerator.swift \
+  Tools/GenerateDemoLoops.swift \
+  -o /tmp/generate-dj-loops
+/tmp/generate-dj-loops
+```
+
+Generated files are written to `Sources/Resources/DemoLoops`.
+
+## Project structure
+
+```text
+Sources/
+  App/        App lifecycle and root composition
+  Audio/      Audio graph, decks, DSP, loading, beat analysis, demo generation
+  State/      Observable view models and track-library models
+  Streaming/  YouTube media parsing and embedded player bridge
+  UI/         SwiftUI mixer controls, decks, waveforms, and streaming screen
+  Resources/  Asset catalog and bundled demo loops
+Tests/        Unit and integration tests
+Tools/        Demo-loop generation utility
+docs/         Design notes and implementation plans
+```
+
+## Architecture
+
+DJApp separates the UI, state, and audio layers. SwiftUI views send user intent through observable view models; the view models update deck and mixer state; and the audio layer renders decoded PCM through `AVAudioEngine`. Playback-critical state is communicated to the render path without performing file I/O or allocations inside the audio callback.
