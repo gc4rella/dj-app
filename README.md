@@ -79,3 +79,7 @@ docs/         Design notes and implementation plans
 ## Architecture
 
 DJApp separates the UI, state, and audio layers. SwiftUI views send user intent through observable view models; the view models update deck and mixer state; and the audio layer renders decoded PCM through `AVAudioEngine`. Playback-critical state is communicated to the render path without performing file I/O or allocations inside the audio callback.
+
+## License
+
+DJApp is available under the [MIT License](LICENSE).
