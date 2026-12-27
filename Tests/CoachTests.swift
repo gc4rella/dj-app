@@ -309,7 +309,7 @@ final class CoachModelTests: XCTestCase {
     private func run(seconds: Double) {
         for _ in 0..<Int(seconds / 0.05) {
             clock += 0.05
-            for deck in [deckA!, deckB!] where deck.isPlaying { {
+            for deck in [deckA!, deckB!] where deck.isPlaying {
                 deck.seek(toSeconds: deck.playheadSeconds + 0.05 * rate(forTempoPercent: deck.tempoPercent))
             }
             coach.tick(time: clock)
