@@ -1,0 +1,22 @@
+name: tmp-check
+on:
+  push:
+    branches: [claude/project-thread-u6xt8k]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Test on macOS
+        run: |
+          set -o pipefail
+          xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'platform=macOS' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test 2>&1 | grep -E "error:|warning:|failed|Executed|\*\*"
+      - name: Build for iOS
+        if: always()
+        run: |
+          set -o pipefail
+          xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|warning:|\*\*"
