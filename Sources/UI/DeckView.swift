@@ -188,7 +188,9 @@ struct DeckView: View {
                 }
             case .failed(let message):
                 Text(message).font(.caption2).foregroundStyle(.red).lineLimit(1)
-            default:
+            case .loaded:
+                TrackOverview(deck: deck)
+            case .empty:
                 Color.clear
             }
         }

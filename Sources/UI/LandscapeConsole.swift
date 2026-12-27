@@ -36,6 +36,12 @@ struct LandscapeConsole: View {
             }
             .frame(height: 36)
 
+            HStack(spacing: 8) {
+                TrackOverview(deck: deckA)
+                TrackOverview(deck: deckB)
+            }
+            .frame(height: 16)
+
             VStack(spacing: 2) {
                 DeckWaveform(deck: deckA, color: DJ.accentA)
                 DeckWaveform(deck: deckB, color: DJ.accentB)

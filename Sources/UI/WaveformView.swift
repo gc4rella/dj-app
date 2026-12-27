@@ -25,8 +25,9 @@ struct WaveformView: View {
 
             // Played audio (left of the playhead) drawn dimmer than what's coming,
             // so the upcoming material pops — matches the djay reference.
-            var played = Path()
-            var upcoming = Path()
+            // One path per band keeps this to six strokes however many columns there are.
+            var played = [Path](repeating: Path(), count: WaveformBand.allCases.count)
+            var upcoming = played
             for k in 0..<visibleCount {
                 let binIndex = Int(firstVisible) + k
                 guard binIndex >= 0, binIndex < bins.count else { continue }
@@ -36,17 +37,20 @@ struct WaveformView: View {
                 let bottom = midY - CGFloat(bin.min) * midY
                 let start = CGPoint(x: x, y: top)
                 let end = CGPoint(x: x, y: max(bottom, top + 1))
+                let band = Int(bin.band.rawValue)
                 if Double(binIndex) < currentBin {
-                    played.move(to: start); played.addLine(to: end)
+                    played[band].move(to: start); played[band].addLine(to: end)
                 } else {
-                    upcoming.move(to: start); upcoming.addLine(to: end)
+                    upcoming[band].move(to: start); upcoming[band].addLine(to: end)
                 }
             }
-            ctx.stroke(played, with: .color(color.opacity(0.28)), lineWidth: pixelsPerBin)
-            ctx.stroke(upcoming, with: .linearGradient(
-                Gradient(colors: [color, color.opacity(0.55)]),
-                startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: size.height)),
-                lineWidth: pixelsPerBin)
+            for band in WaveformBand.allCases {
+                let bandColor = DJ.waveform(band, accent: color)
+                ctx.stroke(played[Int(band.rawValue)], with: .color(bandColor.opacity(0.28)),
+                           lineWidth: pixelsPerBin)
+                ctx.stroke(upcoming[Int(band.rawValue)], with: .color(bandColor.opacity(0.9)),
+                           lineWidth: pixelsPerBin)
+            }
 
             // Beatgrid ticks: full-height lines on downbeats, short end-ticks on
             // other beats, so the bar structure reads at a glance without noise.

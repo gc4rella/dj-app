@@ -104,7 +104,8 @@ final class CoachModel: ObservableObject {
         if canRetry != retryable { canRetry = retryable }
 
         for (side, deck) in [(DeckSide.a, deckA), (.b, deckB)] {
-            facts[side] = (deck.loadGeneration, TrackFacts(beatgrid: trustedBeatgrid(deck), bassMap: deck.bassMap))
+            facts[side] = (deck.loadGeneration, TrackFacts(
+                beatgrid: trustedBeatgrid(deck), barStartConfirmed: deck.barStartConfirmed, bassMap: deck.bassMap))
         }
     }
 

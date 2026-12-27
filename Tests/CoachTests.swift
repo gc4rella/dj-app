@@ -223,6 +223,34 @@ final class TransitionScorerTests: XCTestCase {
         XCTAssertTrue(fix.problem.hasPrefix("Your beats drifted"), fix.problem)
     }
 
+    /// At 120 BPM with beats aligned; the incoming track is `beats` beats ahead in its bar.
+    private func barReview(beats: Double, confirmed: Bool = true) throws -> TransitionReview? {
+        var script = MixScript(during: cleanMix)
+        script.a.position = 59 // on a bar line when the mix starts 5 s later
+        script.b.position = 10 + beats * 0.5
+        let grid = Beatgrid(bpm: 120, firstBeatOffset: 0)
+        return try review(script, outgoing: TrackFacts(beatgrid: grid, barStartConfirmed: true),
+                          incoming: TrackFacts(beatgrid: grid, barStartConfirmed: confirmed))
+    }
+
+    func testComingInOnTheBarIsPraised() throws {
+        let review = try barReview(beats: 0)
+        XCTAssertEqual(review?.praise, "You brought deck B in right on the bar.")
+        XCTAssertNil(review?.fix)
+    }
+
+    func testComingInOffTheBarSaysByHowMuch() throws {
+        XCTAssertEqual(try barReview(beats: 1)?.fix?.problem, "Deck B came in a beat early.")
+        XCTAssertEqual(try barReview(beats: -1)?.fix?.problem, "Deck B came in a beat late.")
+        XCTAssertEqual(try barReview(beats: 2)?.fix?.problem, "Deck B came in two beats off the bar.")
+    }
+
+    func testBarsAreNotJudgedUntilBothAreMarked() throws {
+        let review = try barReview(beats: 1, confirmed: false)
+        XCTAssertNil(review?.fix)
+        XCTAssertEqual(review?.praise, "Your beats stayed tight together.")
+    }
+
     func testUnmatchedTemposAreNamed() throws {
         let fix = try XCTUnwrap(beatReview(offset: 0, incomingBPM: 126)?.fix)
         XCTAssertEqual(fix.problem, "The tracks were at different speeds: 120.0 and 126.0 BPM.")

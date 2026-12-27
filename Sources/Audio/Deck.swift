@@ -12,6 +12,45 @@ private struct PlaybackSnapshot {
     var frameCount: Int
 }
 
+/// What the audio thread remembers between callbacks. Touched only inside the render
+/// callback; a class so the callback can keep it without capturing the deck.
+private final class RenderMemory: @unchecked Sendable {
+    struct State {
+        var snapshot: PlaybackSnapshot?
+        /// Where the next frame would have come from had nothing changed, and how fast.
+        var position = 0.0
+        var velocity = 0.0
+        /// Gain of the last frame: below 1 while a scratch comes to rest or a fade-in is unfinished.
+        var level: Float = 1
+        /// Frames of fade-in still to apply.
+        var fadeIn = 0
+        var wasSounding = false
+        var wasScratching = false
+        var controlEpoch = 0
+    }
+    var state = State()
+}
+
+/// Length of the fades that hide play, pause and seek edges: 5 ms.
+private let declickFrames = Int(EngineFormat.sampleRate * 0.005)
+
+/// Continue the previous audio for a few milliseconds, fading out, on top of whatever is
+/// already in the output. Always finishes within this callback, because a replaced track's
+/// memory may be reclaimed after it.
+private func mixFadeOut(of state: RenderMemory.State, into out0: UnsafeMutablePointer<Float>,
+                        _ out1: UnsafeMutablePointer<Float>, frames: Int) {
+    guard let snap = state.snapshot, let left = snap.left else { return }
+    let right = snap.right ?? left
+    let length = min(frames, declickFrames)
+    var pos = state.position
+    for i in 0..<length {
+        let gain = state.level * (1 - Float(i + 1) / Float(length))
+        out0[i] += gain * interpolatedSample(left, frameCount: snap.frameCount, at: pos)
+        if out1 != out0 { out1[i] += gain * interpolatedSample(right, frameCount: snap.frameCount, at: pos) }
+        pos += state.velocity
+    }
+}
+
 /// Lock-free, allocation-free Bool with acquire/release ordering.
 /// Safe to read/write from the real-time audio render thread.
 /// (A wrapper class, mirroring `AtomicDouble`, is required because `Atomic<T>` is a
@@ -110,6 +149,7 @@ final class Deck: @unchecked Sendable {
         let controlEpoch = self.controlEpoch
         let renderEpoch = self.renderEpoch
         let snapshotBits = self.snapshotBits
+        let memory = RenderMemory()
 
         self.sourceNode = AVAudioSourceNode(format: format) { _, _, frames, abl in
             let ablPtr = UnsafeMutableAudioBufferListPointer(abl)
@@ -118,67 +158,86 @@ final class Deck: @unchecked Sendable {
             // Advance render epoch (audio thread is the sole writer) — used for safe reclamation.
             renderEpoch.store(renderEpoch.load() &+ 1)
 
+            var state = memory.state
+            defer { memory.state = state }
+            for b in ablPtr { memset(b.mData, 0, Int(b.mDataByteSize)) }
+            guard n > 0, let data0 = ablPtr[0].mData else { return noErr }
+            let out0 = data0.assumingMemoryBound(to: Float.self)
+            let out1 = ablPtr.count > 1 ? ablPtr[1].mData!.assumingMemoryBound(to: Float.self) : out0
+
             let controlEpochAtStart = controlEpoch.load()
             let isPlaying = playing.load()
             let isScratching = scratching.load()
-            let sBits = snapshotBits.load()
-            guard controlEpochAtStart % 2 == 0,
-                  (isPlaying || isScratching), sBits != 0,
-                  let snapPtr = UnsafePointer<PlaybackSnapshot>(bitPattern: sBits) else {
-                for b in ablPtr { memset(b.mData, 0, Int(b.mDataByteSize)) }
+            // POD copy: tear-free (single atomic pointer publication).
+            let snap = UnsafePointer<PlaybackSnapshot>(bitPattern: snapshotBits.load())?.pointee
+            guard controlEpochAtStart % 2 == 0, isPlaying || isScratching,
+                  let snap, snap.frameCount > 0, let left = snap.left else {
+                if state.wasSounding { mixFadeOut(of: state, into: out0, out1, frames: n) }
+                state.wasSounding = false
+                state.wasScratching = false
                 return noErr
             }
-            let snap = snapPtr.pointee          // POD copy: tear-free (single atomic pointer publication)
             let count = snap.frameCount
-            guard count > 0, let left = snap.left else {
-                for b in ablPtr { memset(b.mData, 0, Int(b.mDataByteSize)) }
-                return noErr
-            }
             let right = snap.right ?? left
             let rate = rateValue.load()
             let shouldLoop = looping.load()
             let region = LoopRegion(bits: loopRegion.load())
             var pos = playhead.load()
 
-            let out0 = ablPtr[0].mData!.assumingMemoryBound(to: Float.self)
-            let out1 = ablPtr.count > 1 ? ablPtr[1].mData!.assumingMemoryBound(to: Float.self) : out0
+            // The main thread moved the playhead: fade the old spot out under the new one.
+            let jumped = state.wasSounding && state.controlEpoch != controlEpochAtStart
+            let previous = state
+            if jumped || !state.wasSounding { state.fadeIn = declickFrames }
+            if isScratching, !state.wasScratching {
+                // The record keeps its speed until the hand takes over.
+                state.velocity = state.wasSounding ? state.velocity : 0
+            }
+            var velocity = state.velocity
+            var level: Float = 1
 
             for i in 0..<n {
-                let renderRate: Double
                 if isScratching {
-                    let target = min(max(0, scratchHandoffTarget.load()),
-                                     Double(count - 1))
-                    renderRate = scratchPlaybackRate(distanceFrames: target - pos)
-                    if renderRate == 0 {
-                        out0[i] = 0; out1[i] = 0
-                        continue
-                    }
+                    let target = min(max(0, scratchHandoffTarget.load()), Double(count - 1))
+                    velocity = scratchVelocity(velocity, distanceFrames: target - pos)
+                    // A record held still is silent, and it gets quiet as it slows down.
+                    level = min(1, Float(abs(velocity)) * 8)
                 } else {
-                    renderRate = rate
+                    velocity = rate
                     if let region { pos = region.wrap(pos) }
                 }
                 if shouldLoop, pos >= Double(count) {
                     pos.formTruncatingRemainder(dividingBy: Double(count))
                 }
+                var gain = level
+                if state.fadeIn > 0 {
+                    gain *= 1 - Float(state.fadeIn) / Float(declickFrames)
+                    state.fadeIn -= 1
+                }
                 if pos > Double(count - 1) {
                     if shouldLoop {
                         let i0 = count - 1
                         let fraction = Float(pos - Double(i0))
-                        out0[i] = left[i0] + (left[0] - left[i0]) * fraction
-                        out1[i] = right[i0] + (right[0] - right[i0]) * fraction
-                    } else {
-                        out0[i] = 0; out1[i] = 0
+                        out0[i] = gain * (left[i0] + (left[0] - left[i0]) * fraction)
+                        out1[i] = gain * (right[i0] + (right[0] - right[i0]) * fraction)
                     }
-                    pos += renderRate
+                    pos += velocity
                     continue
                 }
-                out0[i] = interpolatedSample(left, frameCount: count, at: pos)
-                out1[i] = interpolatedSample(right, frameCount: count, at: pos)
-                pos += renderRate
+                out0[i] = gain * interpolatedSample(left, frameCount: count, at: pos)
+                out1[i] = gain * interpolatedSample(right, frameCount: count, at: pos)
+                pos += velocity
                 if isScratching {
                     pos = min(max(0, pos), Double(count - 1))
                 }
             }
+            if jumped { mixFadeOut(of: previous, into: out0, out1, frames: n) }
+            state.snapshot = snap
+            state.position = pos
+            state.velocity = velocity
+            state.level = level * (1 - Float(state.fadeIn) / Float(declickFrames))
+            state.wasSounding = true
+            state.wasScratching = isScratching
+            state.controlEpoch = controlEpochAtStart
             if controlEpoch.load() == controlEpochAtStart {
                 playhead.store(pos)
                 if !isScratching, scratching.load() {

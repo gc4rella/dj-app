@@ -14,6 +14,8 @@ struct TransitionReview: Equatable, Sendable {
 /// What the coach knows about a track. Nil means unknown, and the checks that need it are skipped.
 struct TrackFacts: Sendable {
     var beatgrid: Beatgrid?
+    /// The DJ marked where this track's bars start; otherwise the grid's bars are a guess.
+    var barStartConfirmed = false
     var bassMap: BassMap?
 }
 
@@ -44,8 +46,8 @@ struct TransitionScorer {
 
     /// Nil when no check had anything to go on.
     func review() -> TransitionReview? {
-        // In order of what a listener notices first, which also decides the praise.
-        let results = [beats(), bass(), volume()].compactMap { $0 }
+        // The first good result is the praise, so the hardest things to get right come first.
+        let results = [bars(), beats(), bass(), volume()].compactMap { $0 }
         guard !results.isEmpty else { return nil }
         var review = TransitionReview()
         var worst = -1.0
@@ -129,9 +131,10 @@ struct TransitionScorer {
         return power > 1e-7 ? 10 * log10(power) : nil
     }
 
-    // MARK: - Beats
+    // MARK: - Beats and bars
 
-    private func beats() -> Result? {
+    /// Both grids counted at the same speed, with the tempos the DJ started the mix at.
+    private var matchedGrids: (old: Beatgrid, new: Beatgrid, oldTempo: Double, newTempo: Double)? {
         guard var oldGrid = outgoing.beatgrid, var newGrid = incoming.beatgrid else { return nil }
         let start = overlap.first!
         func tempo(_ grid: Beatgrid, _ side: DeckSide) -> Double {
@@ -140,14 +143,19 @@ struct TransitionScorer {
         // A track mixed at half or double time still has beats to line up.
         let ratio = tempo(newGrid, transition.incoming) / tempo(oldGrid, transition.outgoing)
         if ratio < 0.7 { newGrid.bpm *= 2 } else if ratio > 1.4 { oldGrid.bpm *= 2 }
-        let newTempo = tempo(newGrid, transition.incoming), oldTempo = tempo(oldGrid, transition.outgoing)
-        if abs(newTempo / oldTempo - 1) > Self.tempoMismatch {
+        return (oldGrid, newGrid, tempo(oldGrid, transition.outgoing), tempo(newGrid, transition.incoming))
+    }
+
+    private func beats() -> Result? {
+        guard let grids = matchedGrids else { return nil }
+        if abs(grids.newTempo / grids.oldTempo - 1) > Self.tempoMismatch {
             return .bad(severity: 1, .init(
-                problem: String(format: "The tracks were at different speeds: %.1f and %.1f BPM.", oldTempo, newTempo),
+                problem: String(format: "The tracks were at different speeds: %.1f and %.1f BPM.",
+                                grids.oldTempo, grids.newTempo),
                 advice: "Match \(newDeck) to \(oldDeck) with SYNC or the tempo fader before you bring it in."))
         }
 
-        let offsets = windows().compactMap { beatOffset(in: $0, old: oldGrid, new: newGrid) }
+        let offsets = windows().compactMap { beatOffset(in: $0, old: grids.old, new: grids.new) }
         guard let first = offsets.first, let worst = offsets.max(by: { abs($0) < abs($1) }) else { return nil }
         let milliseconds = "about \(Int((abs(worst) * 1000).rounded())) ms"
         if abs(worst) <= Self.tightBeats {
@@ -165,6 +173,40 @@ struct TransitionScorer {
             advice: worst > 0
                 ? "\(newDeck.capitalizedFirst) ran ahead. Hold its − button until the kicks land together."
                 : "\(newDeck.capitalizedFirst) ran behind. Hold its + button until the kicks land together."))
+    }
+
+    /// Whether the two tracks' bars start together. Needs both bar starts from the DJ.
+    private func bars() -> Result? {
+        guard outgoing.barStartConfirmed, incoming.barStartConfirmed, let grids = matchedGrids,
+              abs(grids.newTempo / grids.oldTempo - 1) <= Self.tempoMismatch else { return nil }
+        let offsets = windows().compactMap { barOffset(in: $0, old: grids.old, new: grids.new) }
+        // Beats too far apart to count, or a jump partway through: no single answer to give.
+        guard let offset = offsets.first, offsets.count == windows().count,
+              offsets.allSatisfy({ $0 == offset }) else { return nil }
+        let problem: String
+        switch offset {
+        case 0: return .good("You brought \(newDeck) in right on the bar.")
+        case 1: problem = "\(newDeck.capitalizedFirst) came in a beat early."
+        case 3: problem = "\(newDeck.capitalizedFirst) came in a beat late."
+        default: problem = "\(newDeck.capitalizedFirst) came in two beats off the bar."
+        }
+        return .bad(severity: 0.6, .init(
+            problem: problem,
+            advice: "Count \(oldDeck)'s bar, 1 to 4, and start \(newDeck) from its own first beat on the 1."))
+    }
+
+    /// Whole beats (0 to 3) the incoming track's bar is ahead, or nil if the beats don't line up.
+    private func barOffset(in samples: ArraySlice<MixSample>, old: Beatgrid, new: Beatgrid) -> Int? {
+        func beat(_ grid: Beatgrid, _ seconds: Double) -> Double {
+            (seconds - grid.firstBeatOffset) / grid.secondsPerBeat
+        }
+        let differences = samples.filter { $0.audible == .both }.map {
+            beat(new, $0[transition.incoming].position) - beat(old, $0[transition.outgoing].position)
+        }.sorted()
+        guard differences.count >= 5 else { return nil }
+        let median = differences[differences.count / 2]
+        guard abs(wrapped(median)) < 0.25 else { return nil }
+        return ((Int(median.rounded()) % 4) + 4) % 4
     }
 
     /// Seconds the incoming beat lands ahead (+) or behind (−) the outgoing one. The median
