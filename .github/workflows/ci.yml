@@ -21,4 +21,9 @@ jobs:
       - name: Build for iPhone and iPad
         run: |
           xcodebuild -project DJApp.xcodeproj -scheme DJApp \
-            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build
+      # Xcode strips this iOS-only key from the macOS build, so the unit tests can't see it.
+      - name: Check that background audio is declared
+        run: |
+          /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' \
+            build/ios/Build/Products/Debug-iphonesimulator/DJApp.app/Info.plist | grep audio

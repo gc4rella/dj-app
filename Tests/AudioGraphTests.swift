@@ -54,8 +54,4 @@ final class AudioGraphTests: XCTestCase {
         XCTAssertGreaterThan(try renderPeak(graph, seconds: 0.5), 0.1)
         XCTAssertGreaterThan(graph.deckA.positionSeconds, position)
     }
-
-    func testAppDeclaresBackgroundAudio() {
-        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String], ["audio"])
-    }
 }
