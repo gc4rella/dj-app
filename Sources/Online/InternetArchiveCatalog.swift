@@ -14,6 +14,14 @@ struct InternetArchiveCatalog: OnlineCatalog {
 
     func search(_ query: String, commercialUseOnly: Bool, page: Int) async throws -> OnlineSearchPage {
         let url = Self.searchURL(query: query, page: page)
+        // The search backend fails now and then on queries that work seconds later.
+        for delay in [1, 3] {
+            do {
+                return try Self.parseSearch(try await fetch(url), commercialUseOnly: commercialUseOnly)
+            } catch OnlineCatalogError.busy {
+                try await Task.sleep(for: .seconds(delay))
+            }
+        }
         return try Self.parseSearch(try await fetch(url), commercialUseOnly: commercialUseOnly)
     }
 
@@ -54,7 +62,7 @@ struct InternetArchiveCatalog: OnlineCatalog {
         guard let status = (response as? HTTPURLResponse)?.statusCode else { return }
         switch status {
         case 200..<300: return
-        case 429, 503: throw OnlineCatalogError.busy
+        case 429, 500, 502, 503, 504: throw OnlineCatalogError.busy
         case 403, 404: throw OnlineCatalogError.unavailable
         default: throw OnlineCatalogError.badResponse(status)
         }

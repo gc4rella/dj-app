@@ -24,4 +24,4 @@ jobs:
           xcodebuild -project .tmpui/Live.xcodeproj -scheme Live -destination "id=$id" test 2>&1 | grep -E "LIVE|error:|Test Case|Executed|\*\* " | cut -c1-600
       - if: always()
         run: |
-          for f in /tmp/shots/*.png; do n=$(basename $f .png); sips -Z 1300 -s format jpeg -s formatOptions 65 $f --out s.jpg >/dev/null; base64 -b 200 -i s.jpg | sed "s/^/IMG-$n=/"; done
+          for f in /tmp/shots/*.png; do n=$(basename $f .png); sips -Z 900 -s format jpeg -s formatOptions 50 $f --out s.jpg >/dev/null; base64 -b 4000 -i s.jpg | sed "s/^/IMG-$n=/"; done # run 3

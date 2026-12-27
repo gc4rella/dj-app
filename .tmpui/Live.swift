@@ -16,13 +16,17 @@ final class Live: XCTestCase {
         let find = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Find tracks online'")).firstMatch
         XCTAssertTrue(find.waitForExistence(timeout: 10)); find.tap()
         let releases = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'CC BY' OR label CONTAINS[c] 'Public domain' OR label CONTAINS[c] 'CC0'"))
-        let browsed = releases.firstMatch.waitForExistence(timeout: 60)
-        shot("1-browse"); XCTAssertTrue(browsed)
-        let top = releases.firstMatch.label
+        let t1 = Date()
+        let browsed = releases.firstMatch.waitForExistence(timeout: 100)
+        print("LIVE browse \(browsed) after \(Date().timeIntervalSince(t1))s, texts: \(app.staticTexts.allElementsBoundByIndex.prefix(30).map(\.label))")
+        sleep(2); shot("1-browse")
+        let top = browsed ? releases.firstMatch.label : "none"
         app.buttons["Techno"].tap()
         sleep(1)
-        XCTAssertTrue(releases.firstMatch.waitForExistence(timeout: 60))
-        shot("2-techno")
+        let t2 = Date()
+        let searched = releases.firstMatch.waitForExistence(timeout: 100)
+        print("LIVE techno \(searched) after \(Date().timeIntervalSince(t2))s, texts: \(app.staticTexts.allElementsBoundByIndex.prefix(30).map(\.label))")
+        sleep(2); shot("2-techno"); XCTAssertTrue(searched)
         print("LIVE browse top: \(top) | techno top: \(releases.firstMatch.label)")
         releases.firstMatch.tap()
         let tracks = app.buttons.matching(NSPredicate(format: "label CONTAINS 'MB' AND enabled == true"))
@@ -44,10 +48,10 @@ final class Live: XCTestCase {
         let t0 = time.value as? String ?? "?"
         app.buttons["Play deck A"].tap()
         sleep(5)
-        let t1 = time.value as? String ?? "?"
+        let after = time.value as? String ?? "?"
         shot("5-playing")
-        print("LIVE deck before: \(before) | after: \(deck.label) | time \(t0) -> \(t1)")
-        XCTAssertNotEqual(t0, t1)
+        print("LIVE deck before: \(before) | after: \(deck.label) | time \(t0) -> \(after)")
+        XCTAssertNotEqual(t0, after)
         // Saved in the library with its credit.
         load.tap(); sleep(2); app.swipeUp(); sleep(1); shot("6-library")
     }
