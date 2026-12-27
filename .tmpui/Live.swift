@@ -6,6 +6,23 @@ final class Live: XCTestCase {
         FileManager.default.createFile(atPath: "/tmp/shots/\(name).req", contents: nil)
         for _ in 0..<20 where !FileManager.default.fileExists(atPath: "/tmp/shots/\(name).png") { sleep(1) }
     }
+    /// Presses play, reports whether the button flips and the clock moves, then pauses.
+    func playCheck(_ app: XCUIApplication, _ what: String) -> Bool {
+        let play = app.buttons["Play deck A"], pause = app.buttons["Pause deck A"]
+        let time = app.buttons["Remaining time"]
+        XCTAssertTrue(play.waitForExistence(timeout: 30))
+        sleep(3)
+        let from = time.value as? String ?? "?"
+        play.tap()
+        let flipped = pause.waitForExistence(timeout: 5)
+        sleep(4)
+        let still = pause.exists
+        let to = time.value as? String ?? "?"
+        print("LIVE play \(what): button flipped \(flipped), still playing \(still), time \(from) -> \(to)")
+        if what.hasPrefix("bundled"), pause.exists { pause.tap() }
+        return from != to
+    }
+
     func testSearchDownloadLoad() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.dj-app.DJApp")
@@ -14,6 +31,7 @@ final class Live: XCTestCase {
         XCTAssertTrue(load.waitForExistence(timeout: 30))
         let deck = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Deck A,'")).firstMatch
         let before = deck.label
+        let control = playCheck(app, "bundled loop, before")
         load.tap()
         let find = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Find tracks online'")).firstMatch
         XCTAssertTrue(find.waitForExistence(timeout: 10)); find.tap()
@@ -46,15 +64,11 @@ final class Live: XCTestCase {
         let loaded = XCTWaiter().wait(for: [ready], timeout: 180)
         print("LIVE load wait \(Date().timeIntervalSince(t))s, deck: \(deck.label)")
         shot("4b-loaded"); XCTAssertEqual(loaded, .completed)
-        let time = app.buttons["Remaining time"]
-        let t0 = time.value as? String ?? "?"
-        app.buttons["Play deck A"].tap()
-        sleep(5)
-        let after = time.value as? String ?? "?"
+        let downloaded = playCheck(app, "downloaded track")
         shot("5-playing")
-        print("LIVE deck before: \(before) | after: \(deck.label) | time \(t0) -> \(after)")
-        XCTAssertNotEqual(t0, after)
+        print("LIVE RESULT bundled plays: \(control), downloaded plays: \(downloaded)")
         // Saved in the library with its credit.
         load.tap(); sleep(2); app.swipeUp(); sleep(1); shot("6-library")
+        XCTAssertTrue(downloaded)
     }
 }
