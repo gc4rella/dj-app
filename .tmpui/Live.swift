@@ -38,7 +38,7 @@ final class Live: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 90), .completed, app.debugDescription)
         let time = app.buttons["Remaining time"]
         let t0 = time.value as? String ?? "?"
-        app.buttons["Play"].firstMatch.tap()
+        app.buttons["Play deck A"].tap()
         sleep(5)
         let t1 = time.value as? String ?? "?"
         shot("5-playing")
