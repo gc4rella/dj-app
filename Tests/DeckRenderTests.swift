@@ -31,12 +31,12 @@ final class DeckRenderTests: XCTestCase {
         return buffer
     }
 
-    private func render(blocks: Int, before: (Int) -> Void = { _ in }) throws -> [Float] {
-        let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(block))!
+    private func render(blocks: Int, size: Int = 512, before: (Int) -> Void = { _ in }) throws -> [Float] {
+        let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(size))!
         var samples: [Float] = []
         for i in 0..<blocks {
             before(i)
-            XCTAssertEqual(try engine.renderOffline(AVAudioFrameCount(block), to: output), .success)
+            XCTAssertEqual(try engine.renderOffline(AVAudioFrameCount(size), to: output), .success)
             samples += UnsafeBufferPointer(start: output.floatChannelData![0], count: Int(output.frameLength))
         }
         return samples
@@ -62,6 +62,21 @@ final class DeckRenderTests: XCTestCase {
         XCTAssertGreaterThan(samples.map(abs).max()!, 0.4)
         XCTAssertLessThan(largestStep(samples), 0.03)
         XCTAssertEqual(samples.last, 0)
+    }
+
+    /// With small buffers a fade-in spans several callbacks, so a change can land mid-fade.
+    func testInterruptedFadeInDoesNotClick() throws {
+        deck.seek(toSeconds: 1.0025)
+        let samples = try render(blocks: 12, size: 128) { i in
+            switch i {
+            case 2: self.deck.play()
+            case 3: self.deck.seek(toSeconds: 2.0025)
+            case 4: self.deck.pause()
+            default: break
+            }
+        }
+        XCTAssertGreaterThan(samples.map(abs).max()!, 0.1)
+        XCTAssertLessThan(largestStep(samples), 0.03)
     }
 
     func testScratchingSoundsContinuous() throws {

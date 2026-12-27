@@ -20,7 +20,7 @@ private final class RenderMemory: @unchecked Sendable {
         /// Where the next frame would have come from had nothing changed, and how fast.
         var position = 0.0
         var velocity = 0.0
-        /// 1 except while a scratch comes to rest.
+        /// Gain of the last frame: below 1 while a scratch comes to rest or a fade-in is unfinished.
         var level: Float = 1
         /// Frames of fade-in still to apply.
         var fadeIn = 0
@@ -233,7 +233,7 @@ final class Deck: @unchecked Sendable {
             state.snapshot = snap
             state.position = pos
             state.velocity = velocity
-            state.level = level
+            state.level = level * (1 - Float(state.fadeIn) / Float(declickFrames))
             state.wasSounding = true
             state.wasScratching = isScratching
             state.controlEpoch = controlEpochAtStart
