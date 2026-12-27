@@ -3,36 +3,26 @@ on:
   push:
     branches: [claude/project-thread-oy9azo]
 jobs:
-  test:
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          set -o pipefail
-          xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'platform=macOS' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test 2>&1 | grep -E "error|warning: (var|unused|immut)|Test Case.*(passed|failed)|Executed|\*\*" 
   shots:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        device: ["iPhone 16", "iPhone SE (3rd generation)"]
+        o: ["Landscape:UIInterfaceOrientationLandscapeRight", "Portrait:UIInterfaceOrientationPortrait"]
+    env:
+      D: ${{ matrix.device }}
+      O: ${{ matrix.o }}
     steps:
       - uses: actions/checkout@v4
       - run: |
           set -o pipefail
-          xcrun simctl list devicetypes | grep iPhone | tail -20
-          for o in Landscape:UIInterfaceOrientationLandscapeRight Portrait:UIInterfaceOrientationPortrait; do
-            xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'generic/platform=iOS Simulator' -derivedDataPath dd-${o%%:*} INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone=${o##*:} CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error|warning: |\*\*"
-          done
-          mkdir -p shots
-          for d in "iPhone 16" "iPhone SE (3rd generation)"; do
-            id=$(xcrun simctl create "t-$d" "$d"); xcrun simctl boot "$id"; xcrun simctl bootstatus "$id"
-            for o in Landscape Portrait; do
-              xcrun simctl install "$id" dd-$o/Build/Products/Debug-iphonesimulator/DJApp.app
-              SIMCTL_CHILD_DJ_AUTOLOAD=1 SIMCTL_CHILD_DJ_AUTOPLAY=1 xcrun simctl launch "$id" com.dj-app.DJApp
-              sleep 15
-              xcrun simctl io "$id" screenshot "shots/$o-${d// /_}.png"
-              xcrun simctl terminate "$id" com.dj-app.DJApp || true
-            done
-            xcrun simctl shutdown "$id"
-          done
-      - uses: actions/upload-artifact@v4
-        with: {name: shots, path: shots}
+          id=$(xcrun simctl create t "$D"); xcrun simctl boot "$id"
+          xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'generic/platform=iOS Simulator' -derivedDataPath dd INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone=${O##*:} CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error|\*\*"
+          xcrun simctl bootstatus "$id" > /dev/null
+          xcrun simctl install "$id" dd/Build/Products/Debug-iphonesimulator/DJApp.app
+          SIMCTL_CHILD_DJ_AUTOLOAD=1 SIMCTL_CHILD_DJ_AUTOPLAY=1 xcrun simctl launch "$id" com.dj-app.DJApp
+          sleep 20
+          xcrun simctl io "$id" screenshot s.png
+          sips -Z 1700 -s format jpeg -s formatOptions 70 s.png --out s.jpg >/dev/null
+          base64 -b 200 -i s.jpg | sed 's/^/IMG:/'
