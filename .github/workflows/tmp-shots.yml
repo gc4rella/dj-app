@@ -4,8 +4,8 @@ on:
     branches: [claude/tmp-shots]
 jobs:
   shots:
-    runs-on: macos-15
-    timeout-minutes: 30
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: |
