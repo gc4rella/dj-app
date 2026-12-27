@@ -75,7 +75,12 @@ enum BeatAnalyzer {
         var span = 1.0
         var step = 0.05
         for seconds in refinementSeconds {
-            let window = envelope.prefix(Int(seconds * hopRate))
+            let length = Int(seconds * hopRate)
+            // The first, shortest stretch is the busiest one the coarse estimate saw, so a
+            // silent or beatless intro can't throw it off. Longer ones start at the top.
+            let start = seconds == refinementSeconds[0]
+                ? busiestStart(in: envelope, length: length, step: Int(10 * hopRate)) : 0
+            let window = envelope[start...].prefix(length)
             window.withUnsafeBufferPointer { flux in
                 var bestScore = -Float.infinity
                 let center = bpm
@@ -93,6 +98,15 @@ enum BeatAnalyzer {
         }
         return Beatgrid(bpm: bpm, firstBeatOffset: Double(offset * hop) / sr,
                         confidence: min(coarse.confidence, 1))
+    }
+
+    /// Where, within the first minute, a stretch of `length` hops holds the most onsets.
+    private static func busiestStart(in envelope: [Float], length: Int, step: Int) -> Int {
+        guard envelope.count > length else { return 0 }
+        let latest = min(envelope.count - length, 3 * step)
+        return stride(from: 0, through: latest, by: step).max {
+            envelope[$0..<($0 + length)].reduce(0, +) < envelope[$1..<($1 + length)].reduce(0, +)
+        } ?? 0
     }
 
     /// Rise in energy per hop. The square root keeps a few loud hits from
