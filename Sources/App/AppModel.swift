@@ -1,5 +1,8 @@
 import SwiftUI
 import QuartzCore
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -28,7 +31,8 @@ final class AppModel: ObservableObject {
 
     func startAudioAndTicker() {
         guard displayLink == nil else { return }
-        do { try graph.start() } catch { engineError = "Audio engine failed to start: \(error.localizedDescription)" }
+        graph.onRestartFailure = { [weak self] error in self?.reportEngineFailure(error) }
+        startEngine()
         loadBundledDefaultsIfNeeded()
         #if os(iOS)
         let link = CADisplayLink(target: self, selector: #selector(tick))
@@ -40,6 +44,27 @@ final class AppModel: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         displayLink = timer
+        #endif
+    }
+
+    private func startEngine() {
+        do { try graph.start() } catch { reportEngineFailure(error) }
+    }
+
+    private func reportEngineFailure(_ error: Error) {
+        engineError = "Audio engine failed to start: \(error.localizedDescription)"
+    }
+
+    /// Recover audio on return to the app. In the background, keep playing a mix that is
+    /// running, but let the engine sleep otherwise so it doesn't drain the battery.
+    func scenePhaseChanged(to phase: ScenePhase) {
+        guard displayLink != nil else { return }
+        #if os(iOS)
+        switch phase {
+        case .active: startEngine()
+        case .background where !deckA.isPlaying && !deckB.isPlaying: graph.suspend()
+        default: break
+        }
         #endif
     }
 
@@ -60,6 +85,13 @@ final class AppModel: ObservableObject {
     @objc private func tick() {
         deckA.refresh()
         deckB.refresh()
+        #if os(iOS)
+        // The phone must not lock itself in the middle of a set.
+        let playing = deckA.isPlaying || deckB.isPlaying
+        if UIApplication.shared.isIdleTimerDisabled != playing {
+            UIApplication.shared.isIdleTimerDisabled = playing
+        }
+        #endif
     }
 
     #if DEBUG
