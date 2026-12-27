@@ -1,0 +1,1375 @@
+diff --git a/README.md b/README.md
+index e8eb341..6d51ffb 100644
+--- a/README.md
++++ b/README.md
+@@ -14,11 +14,18 @@ DJApp is a native SwiftUI two-deck DJ mixer for iPhone, iPad, and macOS. It has
+ - Four procedurally generated, royalty-free demo loops loaded on first launch
+ - Mixing coach: after each transition, one card with what went well, one thing to fix, and a button to try again
+ - Local audio import with persisted library entries
++- Search and download of openly licensed releases from the Internet Archive, straight onto a deck
+ - Adaptive layouts for compact and wide screens; turn a phone sideways for both decks and the mixer on one screen
+ - Separate YouTube video and playlist player for listening and discovery
+ 
+ The YouTube player is intentionally separate from the mixer. YouTube audio is not decoded into the decks, so it cannot be scratched, tempo-adjusted, EQed, or crossfaded with local tracks.
+ 
++### Online sources
++
++**Find tracks online** in the library searches the Internet Archive's netlabel collection, which needs no account or API key. Only Creative Commons and public-domain releases whose licence permits adaptations are shown. Releases marked non-commercial are labelled, and can be hidden when picking music for a paid gig. Downloaded tracks keep their artist, licence and source link. Tracks over 15 minutes can't be loaded, because a deck holds the whole decoded track in memory.
++
++New sources conform to `OnlineCatalog`. It is only for services whose terms allow their audio to be downloaded and mixed.
++
+ ## Requirements
+ 
+ - Xcode 16 or later
+@@ -47,7 +54,7 @@ xcodebuild \
+   test
+ ```
+ 
+-The tests cover audio-buffer handling, DSP helpers, crossfading, waveform binning, track loading, demo-loop generation, beat-grid analysis, sync behavior, scratching, and YouTube URL parsing.
++The tests cover audio-buffer handling, DSP helpers, crossfading, waveform binning, track loading, demo-loop generation, beat-grid analysis, sync behavior, scratching, YouTube URL parsing, licence handling, online catalogue parsing, and library storage.
+ 
+ ## Demo loops
+ 
+@@ -72,6 +79,7 @@ Sources/
+   Audio/      Audio graph, decks, DSP, loading, beat analysis, demo generation
+   State/      Observable view models and track-library models
+   Coach/      Transition recording, scoring, and the feedback card
++  Online/     Openly licensed catalogue search, licences, and downloads
+   Streaming/  YouTube media parsing and embedded player bridge
+   UI/         SwiftUI mixer controls, decks, waveforms, and streaming screen
+   Resources/  Asset catalog and bundled demo loops
+diff --git a/Sources/Online/ContentLicense.swift b/Sources/Online/ContentLicense.swift
+new file mode 100644
+index 0000000..75316fa
+--- /dev/null
++++ b/Sources/Online/ContentLicense.swift
+@@ -0,0 +1,47 @@
++import Foundation
++
++/// A Creative Commons or public-domain licence, reduced to the two questions a DJ
++/// has to answer: may I mix this, and may I play it at a paid gig?
++struct ContentLicense: Codable, Equatable, Hashable, Sendable {
++    let label: String
++    let url: URL
++    let allowsMixing: Bool
++    let allowsCommercialUse: Bool
++
++    /// Parses a creativecommons.org licence URL. Returns nil for anything that isn't
++    /// recognised: unknown terms must never be presented as free to use.
++    init?(licenseURL raw: String) {
++        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard var components = URLComponents(string: trimmed),
++              let host = components.host?.lowercased(),
++              host == "creativecommons.org" || host == "www.creativecommons.org" else { return nil }
++        components.scheme = "https"
++        guard let url = components.url else { return nil }
++
++        let parts = components.path.lowercased().split(separator: "/").map(String.init)
++        guard parts.count >= 2 else { return nil }
++
++        switch (parts[0], parts[1]) {
++        case ("publicdomain", "zero"):
++            self.init(label: "CC0", url: url, allowsMixing: true, allowsCommercialUse: true)
++        case ("publicdomain", "mark"), ("licenses", "publicdomain"):
++            self.init(label: "Public domain", url: url, allowsMixing: true, allowsCommercialUse: true)
++        case ("licenses", let code):
++            let terms = Set(code.split(separator: "-").map(String.init))
++            guard !terms.isEmpty, terms.isSubset(of: ["by", "nc", "nd", "sa"]) else { return nil }
++            let version = parts.count > 2 ? " \(parts[2])" : ""
++            self.init(label: "CC \(code.uppercased())\(version)", url: url,
++                      allowsMixing: !terms.contains("nd"),
++                      allowsCommercialUse: !terms.contains("nc"))
++        default:
++            return nil
++        }
++    }
++
++    private init(label: String, url: URL, allowsMixing: Bool, allowsCommercialUse: Bool) {
++        self.label = label
++        self.url = url
++        self.allowsMixing = allowsMixing
++        self.allowsCommercialUse = allowsCommercialUse
++    }
++}
+diff --git a/Sources/Online/InternetArchiveCatalog.swift b/Sources/Online/InternetArchiveCatalog.swift
+new file mode 100644
+index 0000000..3ba8635
+--- /dev/null
++++ b/Sources/Online/InternetArchiveCatalog.swift
+@@ -0,0 +1,236 @@
++import Foundation
++
++/// Openly licensed netlabel releases on the Internet Archive. The read API needs no
++/// key. Only releases whose licence permits adaptations are returned, because a DJ
++/// mix may count as one.
++struct InternetArchiveCatalog: OnlineCatalog {
++    static let serviceName = "Internet Archive"
++    /// Large, because over half of a typical page is dropped for its licence.
++    static let pageSize = 100
++
++    private let session: URLSession
++
++    init(session: URLSession = .shared) { self.session = session }
++
++    func search(_ query: String, commercialUseOnly: Bool, page: Int) async throws -> OnlineSearchPage {
++        let url = Self.searchURL(query: query, page: page)
++        // The search backend fails now and then on queries that work seconds later.
++        for delay in [1, 3] {
++            do {
++                return try Self.parseSearch(try await fetch(url), commercialUseOnly: commercialUseOnly)
++            } catch OnlineCatalogError.busy {
++                try await Task.sleep(for: .seconds(delay))
++            }
++        }
++        return try Self.parseSearch(try await fetch(url), commercialUseOnly: commercialUseOnly)
++    }
++
++    func tracks(in release: OnlineRelease) async throws -> [OnlineTrack] {
++        let url = Self.base.appendingPathComponent("metadata").appendingPathComponent(release.id)
++        return try Self.parseTracks(try await fetch(url), release: release)
++    }
++
++    func download(_ track: OnlineTrack) async throws -> URL {
++        let (file, response) = try await session.download(for: Self.request(track.downloadURL))
++        do {
++            try Self.check(response)
++        } catch {
++            try? FileManager.default.removeItem(at: file)
++            throw error
++        }
++        return file
++    }
++
++    // MARK: - Requests
++
++    private static let base = URL(string: "https://archive.org")!
++
++    private func fetch(_ url: URL) async throws -> Data {
++        let (data, response) = try await session.data(for: Self.request(url))
++        try Self.check(response)
++        return data
++    }
++
++    /// The Archive asks automated clients to identify themselves.
++    private static func request(_ url: URL) -> URLRequest {
++        var request = URLRequest(url: url)
++        request.setValue("DJApp/1.0", forHTTPHeaderField: "User-Agent")
++        return request
++    }
++
++    private static func check(_ response: URLResponse) throws {
++        guard let status = (response as? HTTPURLResponse)?.statusCode else { return }
++        switch status {
++        case 200..<300: return
++        case 429, 500, 502, 503, 504: throw OnlineCatalogError.busy
++        case 403, 404: throw OnlineCatalogError.unavailable
++        default: throw OnlineCatalogError.badResponse(status)
++        }
++    }
++
++    static func searchURL(query: String, page: Int) -> URL {
++        // Keep only letters and digits so typed punctuation can't become query syntax;
++        // lowercase so a typed "NOT" stays a word.
++        let words = query.lowercased()
++            .components(separatedBy: CharacterSet.alphanumerics.inverted)
++            .filter { !$0.isEmpty }
++        // Licence terms are filtered in parseSearch, not here: the Archive's search backend
++        // fails on queries that combine several wildcards with search words.
++        let clauses = ["mediatype:audio", "collection:netlabels", "licenseurl:*creativecommons*"] + words
++
++        var components = URLComponents(url: base.appendingPathComponent("advancedsearch.php"),
++                                       resolvingAgainstBaseURL: false)!
++        components.queryItems = [
++            URLQueryItem(name: "q", value: clauses.joined(separator: " AND ")),
++            URLQueryItem(name: "fl", value: "identifier,title,creator,licenseurl"),
++            URLQueryItem(name: "rows", value: String(pageSize)),
++            URLQueryItem(name: "page", value: String(page)),
++            URLQueryItem(name: "output", value: "json")
++        ]
++        // With words, relevance order is best; without, show what people download most.
++        if words.isEmpty {
++            components.queryItems?.append(URLQueryItem(name: "sort", value: "downloads desc"))
++        }
++        return components.url!
++    }
++
++    // MARK: - Parsing
++
++    static func parseSearch(_ data: Data, commercialUseOnly: Bool) throws -> OnlineSearchPage {
++        let envelope = try JSONDecoder().decode(SearchEnvelope.self, from: data)
++        // A failing search backend answers with an "error" message instead of results.
++        guard let response = envelope.response else { throw OnlineCatalogError.busy }
++        let releases = response.docs.compactMap { doc -> OnlineRelease? in
++            guard let license = doc.licenseurl?.text.flatMap(ContentLicense.init(licenseURL:)),
++                  license.allowsMixing,
++                  license.allowsCommercialUse || !commercialUseOnly else { return nil }
++            return OnlineRelease(id: doc.identifier,
++                                 title: doc.title?.text ?? doc.identifier,
++                                 artist: doc.creator?.text,
++                                 license: license,
++                                 pageURL: base.appendingPathComponent("details")
++                                     .appendingPathComponent(doc.identifier))
++        }
++        return OnlineSearchPage(releases: releases,
++                                hasMore: response.start + response.docs.count < response.numFound)
++    }
++
++    static func parseTracks(_ data: Data, release: OnlineRelease) throws -> [OnlineTrack] {
++        // An unknown item comes back as an empty array instead of an object.
++        guard let item = try? JSONDecoder().decode(ItemMetadata.self, from: data) else {
++            throw OnlineCatalogError.unavailable
++        }
++        // The Archive lists each track several times: the upload plus converted copies.
++        // Group those, then take the best copy AVAudioFile can read.
++        var order: [String] = []
++        var groups: [String: [ItemFile]] = [:]
++        for file in item.files ?? [] where file.rank != nil && file.isPublic {
++            let key = file.original?.text ?? file.name
++            if groups[key] == nil { order.append(key) }
++            groups[key, default: []].append(file)
++        }
++        return order.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.compactMap { key in
++            guard let copies = groups[key],
++                  let best = copies.min(by: { ($0.rank ?? .max) < ($1.rank ?? .max) }) else { return nil }
++            func first(_ field: (ItemFile) -> FlexibleString?) -> String? {
++                field(best)?.text ?? copies.compactMap { field($0)?.text }.first
++            }
++            let sourceID = "\(release.id)/\(best.name)"
++            return OnlineTrack(
++                id: sourceID,
++                title: first(\.title) ?? readableName(best.name),
++                artist: first(\.artist) ?? first(\.creator) ?? release.artist,
++                durationSeconds: first(\.length).flatMap(seconds(fromLength:)),
++                byteCount: best.size?.text.flatMap { Int64($0) },
++                downloadURL: base.appendingPathComponent("download")
++                    .appendingPathComponent(release.id).appendingPathComponent(best.name),
++                origin: TrackOrigin(service: serviceName, sourceID: sourceID,
++                                    pageURL: release.pageURL, license: release.license))
++        }
++    }
++
++    /// Lengths appear both as seconds ("372.05") and as a clock ("06:12", "1:02:03").
++    static func seconds(fromLength raw: String) -> Double? {
++        let parts = raw.split(separator: ":", omittingEmptySubsequences: false).map { Double($0) }
++        guard (1...3).contains(parts.count) else { return nil }
++        var total = 0.0
++        for part in parts {
++            guard let part, part.isFinite, part >= 0 else { return nil }
++            total = total * 60 + part
++        }
++        return total > 0 ? total : nil
++    }
++
++    private static func readableName(_ path: String) -> String {
++        ((path as NSString).lastPathComponent as NSString).deletingPathExtension
++            .replacingOccurrences(of: "_", with: " ")
++    }
++}
++
++// MARK: - Wire format
++
++private struct SearchEnvelope: Decodable {
++    struct Response: Decodable {
++        let numFound: Int
++        let start: Int
++        let docs: [Doc]
++    }
++    struct Doc: Decodable {
++        let identifier: String
++        let title: FlexibleString?
++        let creator: FlexibleString?
++        let licenseurl: FlexibleString?
++    }
++    let response: Response?
++}
++
++private struct ItemMetadata: Decodable {
++    let files: [ItemFile]?
++}
++
++private struct ItemFile: Decodable {
++    let name: String
++    let format: FlexibleString?
++    let original: FlexibleString?
++    let title: FlexibleString?
++    let artist: FlexibleString?
++    let creator: FlexibleString?
++    let length: FlexibleString?
++    let size: FlexibleString?
++    let `private`: FlexibleString?
++
++    var isPublic: Bool { `private`?.text != "true" }
++
++    /// Download preference, lowest first; nil when the decks can't decode the format.
++    /// Lossless copies rank below MP3 because they are several times larger.
++    var rank: Int? {
++        switch (name as NSString).pathExtension.lowercased() {
++        case "mp3": format?.text == "64Kbps MP3" ? 4 : 0
++        case "m4a": 1
++        case "flac": 2
++        case "wav", "aif", "aiff": 3
++        default: nil
++        }
++    }
++}
++
++/// Archive fields are free-form: the same key may hold a string, a number or a list.
++private struct FlexibleString: Decodable {
++    let text: String?
++
++    init(from decoder: Decoder) throws {
++        let container = try decoder.singleValueContainer()
++        let raw: String?
++        if let string = try? container.decode(String.self) {
++            raw = string
++        } else if let list = try? container.decode([String].self) {
++            raw = list.joined(separator: ", ")
++        } else if let number = try? container.decode(Double.self) {
++            raw = number == number.rounded() && abs(number) < 1e15 ? String(Int64(number)) : String(number)
++        } else {
++            raw = nil
++        }
++        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
++        text = trimmed?.isEmpty == false ? trimmed : nil
++    }
++}
+diff --git a/Sources/Online/OnlineCatalog.swift b/Sources/Online/OnlineCatalog.swift
+new file mode 100644
+index 0000000..6559c0b
+--- /dev/null
++++ b/Sources/Online/OnlineCatalog.swift
+@@ -0,0 +1,59 @@
++import Foundation
++
++/// An album or EP found in an online catalogue.
++struct OnlineRelease: Identifiable, Equatable, Hashable, Sendable {
++    let id: String
++    let title: String
++    let artist: String?
++    let license: ContentLicense
++    let pageURL: URL
++}
++
++/// One downloadable track of an `OnlineRelease`.
++struct OnlineTrack: Identifiable, Equatable, Sendable {
++    let id: String
++    let title: String
++    let artist: String?
++    let durationSeconds: Double?
++    let byteCount: Int64?
++    let downloadURL: URL
++    let origin: TrackOrigin
++
++    /// Decks hold whole tracks as decoded PCM (about 21 MB a minute), so hour-long
++    /// mixes would exhaust a phone's memory.
++    static let maxDurationSeconds: Double = 15 * 60
++    /// Stand-in limit for files whose length the catalogue doesn't know.
++    static let maxBytesWhenLengthUnknown: Int64 = 40_000_000
++
++    var fitsOnDeck: Bool {
++        if let durationSeconds { return durationSeconds <= Self.maxDurationSeconds }
++        if let byteCount { return byteCount <= Self.maxBytesWhenLengthUnknown }
++        return false
++    }
++}
++
++struct OnlineSearchPage: Equatable, Sendable {
++    var releases: [OnlineRelease]
++    var hasMore: Bool
++}
++
++/// A source whose terms allow its audio to be downloaded and mixed.
++/// Services that only offer a sealed player (YouTube) don't belong here.
++protocol OnlineCatalog: Sendable {
++    func search(_ query: String, commercialUseOnly: Bool, page: Int) async throws -> OnlineSearchPage
++    func tracks(in release: OnlineRelease) async throws -> [OnlineTrack]
++    /// Downloads to a temporary file, which the caller must move or delete.
++    func download(_ track: OnlineTrack) async throws -> URL
++}
++
++enum OnlineCatalogError: Error, LocalizedError, Equatable {
++    case busy, unavailable, badResponse(Int)
++
++    var errorDescription: String? {
++        switch self {
++        case .busy: "The catalogue is busy. Wait a moment and try again."
++        case .unavailable: "This release isn't available any more."
++        case let .badResponse(status): "The catalogue returned an error (\(status))."
++        }
++    }
++}
+diff --git a/Sources/Online/OnlineLibraryViewModel.swift b/Sources/Online/OnlineLibraryViewModel.swift
+new file mode 100644
+index 0000000..e4051d6
+--- /dev/null
++++ b/Sources/Online/OnlineLibraryViewModel.swift
+@@ -0,0 +1,110 @@
++import SwiftUI
++
++@MainActor
++final class OnlineLibraryViewModel: ObservableObject {
++    enum Phase: Equatable { case idle, loading, loaded, failed(String) }
++
++    @Published var query = ""
++    @Published var commercialUseOnly = false
++    @Published private(set) var releases: [OnlineRelease] = []
++    @Published private(set) var searchPhase: Phase = .idle
++    @Published private(set) var hasMore = false
++
++    @Published private(set) var tracks: [OnlineTrack] = []
++    @Published private(set) var tracksPhase: Phase = .idle
++    @Published private(set) var downloadingID: String?
++    @Published private(set) var downloadError: String?
++
++    private let catalog: any OnlineCatalog
++    private let library: LibraryViewModel
++    private var page = 1
++    /// Bumped per search; results of a superseded search are dropped.
++    private var searchGeneration = 0
++    private var openReleaseID: String?
++
++    init(library: LibraryViewModel, catalog: any OnlineCatalog = InternetArchiveCatalog()) {
++        self.library = library
++        self.catalog = catalog
++    }
++
++    func search() async {
++        releases = []
++        hasMore = false
++        await loadPage(1)
++    }
++
++    func loadMore() async {
++        guard hasMore, searchPhase != .loading else { return }
++        await loadPage(page + 1)
++    }
++
++    private func loadPage(_ number: Int) async {
++        searchGeneration += 1
++        let generation = searchGeneration
++        searchPhase = .loading
++        do {
++            var number = number
++            var result = try await catalog.search(query, commercialUseOnly: commercialUseOnly, page: number)
++            // Licence filtering can empty a page, so look a little further before giving up.
++            for _ in 0..<2 where result.releases.isEmpty && result.hasMore {
++                guard generation == searchGeneration else { return }
++                number += 1
++                result = try await catalog.search(query, commercialUseOnly: commercialUseOnly, page: number)
++            }
++            guard generation == searchGeneration else { return }
++            let known = Set(releases.map(\.id))
++            releases += result.releases.filter { !known.contains($0.id) }
++            hasMore = result.hasMore
++            page = number
++            searchPhase = .loaded
++        } catch {
++            guard generation == searchGeneration else { return }
++            searchPhase = Self.isCancellation(error) ? .idle : .failed(error.localizedDescription)
++        }
++    }
++
++    func open(_ release: OnlineRelease) async {
++        openReleaseID = release.id
++        tracks = []
++        downloadError = nil
++        tracksPhase = .loading
++        do {
++            let found = try await catalog.tracks(in: release)
++            guard openReleaseID == release.id else { return }
++            tracks = found
++            tracksPhase = .loaded
++        } catch {
++            guard openReleaseID == release.id else { return }
++            tracksPhase = Self.isCancellation(error) ? .idle : .failed(error.localizedDescription)
++        }
++    }
++
++    func isSaved(_ track: OnlineTrack) -> Bool {
++        library.track(fromSourceID: track.origin.sourceID) != nil
++    }
++
++    /// The library copy of `track`, downloading it first if needed. Returns nil when
++    /// the download fails, is cancelled, or another one is already running.
++    func save(_ track: OnlineTrack) async -> TrackRef? {
++        if let saved = library.track(fromSourceID: track.origin.sourceID) { return saved }
++        guard downloadingID == nil, track.fitsOnDeck else { return nil }
++        downloadingID = track.id
++        downloadError = nil
++        defer { downloadingID = nil }
++        do {
++            let file = try await catalog.download(track)
++            guard !Task.isCancelled else {
++                try? FileManager.default.removeItem(at: file)
++                return nil
++            }
++            return try library.addDownload(track, from: file)
++        } catch {
++            if !Self.isCancellation(error) { downloadError = error.localizedDescription }
++            return nil
++        }
++    }
++
++    private static func isCancellation(_ error: Error) -> Bool {
++        error is CancellationError || (error as? URLError)?.code == .cancelled
++    }
++}
+diff --git a/Sources/State/DeckViewModel.swift b/Sources/State/DeckViewModel.swift
+index 7342db4..4800b66 100644
+--- a/Sources/State/DeckViewModel.swift
++++ b/Sources/State/DeckViewModel.swift
+@@ -62,14 +62,14 @@ final class DeckViewModel: ObservableObject, Identifiable {
+     private(set) var loadGeneration = 0
+ 
+     func load(track: TrackRef) {
+-        load(url: track.url, displayTitle: track.title, trackID: track.id)
++        load(url: track.url, displayTitle: track.title, displayArtist: track.artist, trackID: track.id)
+     }
+ 
+     func load(url: URL) {
+-        load(url: url, displayTitle: nil, trackID: nil)
++        load(url: url, displayTitle: nil, displayArtist: nil, trackID: nil)
+     }
+ 
+-    private func load(url: URL, displayTitle: String?, trackID: String?) {
++    private func load(url: URL, displayTitle: String?, displayArtist: String?, trackID: String?) {
+         loadState = .loading
+         loadGeneration += 1
+         let generation = loadGeneration
+@@ -83,6 +83,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
+                 self.trackID = trackID
+                 metadata = loaded.metadata
+                 if let displayTitle { metadata.title = displayTitle }
++                if let displayArtist { metadata.artist = displayArtist }
+                 bins = loaded.bins
+                 overview = overviewBins(loaded.bins, columns: 300)
+                 durationSeconds = loaded.durationSeconds
+diff --git a/Sources/State/LibraryViewModel.swift b/Sources/State/LibraryViewModel.swift
+index 2355b15..f886c34 100644
+--- a/Sources/State/LibraryViewModel.swift
++++ b/Sources/State/LibraryViewModel.swift
+@@ -9,9 +9,11 @@ final class LibraryViewModel: ObservableObject {
+     private let supportDir: URL
+     private let manifestURL: URL
+ 
+-    init() {
+-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+-        supportDir = base.appendingPathComponent("ImportedTracks", isDirectory: true)
++    /// `directory` overrides where imported files live, for tests.
++    init(directory: URL? = nil) {
++        supportDir = directory
++            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
++                .appendingPathComponent("ImportedTracks", isDirectory: true)
+         manifestURL = supportDir.appendingPathComponent("manifest.json")
+         try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+         reload()
+@@ -21,28 +23,80 @@ final class LibraryViewModel: ObservableObject {
+         tracks = LocalTrackSource(imported: loadImported()).tracks()
+     }
+ 
+-    /// Copy a security-scoped picked file into the sandbox and register it.
+-    func importFile(_ picked: URL) {
+-        let needsStop = picked.startAccessingSecurityScopedResource()
+-        defer { if needsStop { picked.stopAccessingSecurityScopedResource() } }
+-        let dest = supportDir.appendingPathComponent(picked.lastPathComponent)
+-        try? FileManager.default.removeItem(at: dest)
++    /// Copy a security-scoped picked file into the sandbox and register it. The copy
++    /// runs off the main thread: files can be large, or still downloading from iCloud.
++    func importFile(_ picked: URL) async {
++        let directory = supportDir
+         do {
+-            try FileManager.default.copyItem(at: picked, to: dest)
+-            var imported = loadImported()
+-            let ref = TrackRef(id: dest.lastPathComponent,
+-                               title: dest.deletingPathExtension().lastPathComponent,
+-                               url: dest, isBundled: false)
+-            imported.removeAll { $0.id == ref.id }
+-            imported.append(ref)
+-            saveImported(imported)
+-            reload()
++            let staged = try await Task.detached(priority: .userInitiated) {
++                try Self.stage(picked, in: directory)
++            }.value
++            // Re-importing a file that's already in the library is a no-op.
++            guard let staged else { return importError = nil }
++            try add(staged, preferredName: picked.lastPathComponent,
++                    title: picked.deletingPathExtension().lastPathComponent)
+             importError = nil
+         } catch {
+             importError = error.localizedDescription
+         }
+     }
+ 
++    /// Copies `picked` to a temporary name in `directory`, or returns nil when an
++    /// identical file of the same name is already there.
++    private nonisolated static func stage(_ picked: URL, in directory: URL) throws -> URL? {
++        let needsStop = picked.startAccessingSecurityScopedResource()
++        defer { if needsStop { picked.stopAccessingSecurityScopedResource() } }
++        let existing = directory.appendingPathComponent(picked.lastPathComponent)
++        if FileManager.default.contentsEqual(atPath: picked.path, andPath: existing.path) { return nil }
++        let staged = directory.appendingPathComponent(".import-\(UUID().uuidString)")
++        try FileManager.default.copyItem(at: picked, to: staged)
++        return staged
++    }
++
++    /// Move a finished download into the library.
++    func addDownload(_ track: OnlineTrack, from file: URL) throws -> TrackRef {
++        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " -"))
++        let safeTitle = String(String.UnicodeScalarView(track.title.unicodeScalars.filter(allowed.contains)))
++            .trimmingCharacters(in: .whitespaces)
++        // The suffix keeps names unique, and stops the filename BPM guess from reading a
++        // number that happens to end the title.
++        let suffix = UUID().uuidString.prefix(8)
++        let name = "\(safeTitle.isEmpty ? "Track" : String(safeTitle.prefix(60))) \(suffix)"
++            + ".\(track.downloadURL.pathExtension)"
++        return try add(file, preferredName: name, title: track.title,
++                       artist: track.artist, origin: track.origin)
++    }
++
++    func track(fromSourceID sourceID: String) -> TrackRef? {
++        tracks.first { $0.origin?.sourceID == sourceID }
++    }
++
++    /// Moves `file` into the library under a name nothing else uses, so two different
++    /// files called "01 Intro.mp3" can't replace each other.
++    @discardableResult
++    private func add(_ file: URL, preferredName: String, title: String,
++                     artist: String? = nil, origin: TrackOrigin? = nil) throws -> TrackRef {
++        let base = (preferredName as NSString).deletingPathExtension
++        let ext = (preferredName as NSString).pathExtension
++        var dest = supportDir.appendingPathComponent(preferredName)
++        var copy = 2
++        while FileManager.default.fileExists(atPath: dest.path) {
++            dest = supportDir.appendingPathComponent("\(base) (\(copy))").appendingPathExtension(ext)
++            copy += 1
++        }
++        do {
++            try FileManager.default.moveItem(at: file, to: dest)
++        } catch {
++            try? FileManager.default.removeItem(at: file)
++            throw error
++        }
++        let ref = TrackRef(id: dest.lastPathComponent, title: title, url: dest,
++                           isBundled: false, artist: artist, origin: origin)
++        saveImported(loadImported() + [ref])
++        reload()
++        return ref
++    }
++
+     func dismissImportError() { importError = nil }
+ 
+     /// Remove an imported track: delete the copied file and drop it from the manifest.
+@@ -56,22 +110,42 @@ final class LibraryViewModel: ObservableObject {
+         reload()
+     }
+ 
++    /// Files always live in supportDir; storing filenames only means the manifest
++    /// survives container-path changes.
++    private struct ManifestEntry: Codable {
++        var file: String
++        var title: String
++        var artist: String?
++        var origin: TrackOrigin?
++    }
++
+     private func loadImported() -> [TrackRef] {
+-        guard let data = try? Data(contentsOf: manifestURL),
+-              let names = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+-        // Files always live in supportDir; store filenames only so the manifest survives container-path changes.
+-        return names.compactMap { name in
+-            let url = supportDir.appendingPathComponent(name)
++        guard let data = try? Data(contentsOf: manifestURL) else { return [] }
++        let entries: [ManifestEntry]
++        if let current = try? JSONDecoder().decode([ManifestEntry].self, from: data) {
++            entries = current
++        } else if let names = try? JSONDecoder().decode([String].self, from: data) {
++            // Earlier versions stored a plain list of filenames.
++            entries = names.map {
++                ManifestEntry(file: $0, title: ($0 as NSString).deletingPathExtension)
++            }
++        } else {
++            return []
++        }
++        return entries.compactMap { entry in
++            let url = supportDir.appendingPathComponent(entry.file)
+             guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+-            return TrackRef(id: name,
+-                            title: url.deletingPathExtension().lastPathComponent,
+-                            url: url, isBundled: false)
++            return TrackRef(id: entry.file, title: entry.title, url: url, isBundled: false,
++                            artist: entry.artist, origin: entry.origin)
+         }
+     }
+ 
+     private func saveImported(_ refs: [TrackRef]) {
+-        let names = refs.map { $0.url.lastPathComponent }
+-        if let data = try? JSONEncoder().encode(names) {
++        let entries = refs.map {
++            ManifestEntry(file: $0.url.lastPathComponent, title: $0.title,
++                          artist: $0.artist, origin: $0.origin)
++        }
++        if let data = try? JSONEncoder().encode(entries) {
+             try? data.write(to: manifestURL, options: .atomic)
+         }
+     }
+diff --git a/Sources/State/TrackRef.swift b/Sources/State/TrackRef.swift
+index 12d1a16..3acaf69 100644
+--- a/Sources/State/TrackRef.swift
++++ b/Sources/State/TrackRef.swift
+@@ -6,4 +6,17 @@ struct TrackRef: Identifiable, Equatable, Codable, Sendable {
+     var title: String
+     var url: URL
+     var isBundled: Bool
++    var artist: String? = nil
++    /// Where a downloaded track came from; nil for bundled loops and the user's own files.
++    var origin: TrackOrigin? = nil
++}
++
++/// Provenance and licence of a downloaded track, kept so the credit that Creative
++/// Commons licences require is always available.
++struct TrackOrigin: Codable, Equatable, Hashable, Sendable {
++    var service: String
++    /// Identifies the track within `service`.
++    var sourceID: String
++    var pageURL: URL
++    var license: ContentLicense
+ }
+diff --git a/Sources/UI/LibraryView.swift b/Sources/UI/LibraryView.swift
+index 868f5be..6cb7d84 100644
+--- a/Sources/UI/LibraryView.swift
++++ b/Sources/UI/LibraryView.swift
+@@ -3,17 +3,26 @@ import UniformTypeIdentifiers
+ 
+ struct LibraryView: View {
+     @ObservedObject var library: LibraryViewModel
+-    var deckID: String = "A"
++    var deckID: String
+     var onPick: (TrackRef) -> Void
++    @StateObject private var online: OnlineLibraryViewModel
+     @Environment(\.dismiss) private var dismiss
+     @State private var showImporter = false
+     @State private var searchText = ""
+ 
++    init(library: LibraryViewModel, deckID: String = "A", onPick: @escaping (TrackRef) -> Void) {
++        self.library = library
++        self.deckID = deckID
++        self.onPick = onPick
++        _online = StateObject(wrappedValue: OnlineLibraryViewModel(library: library))
++    }
++
+     private var accent: Color { DJ.accent(forDeckID: deckID) }
+ 
+     var body: some View {
+         NavigationStack {
+             List {
++                onlineLink
+                 if filteredTracks.isEmpty {
+                     Label("No matching tracks", systemImage: "magnifyingglass")
+                         .foregroundStyle(DJ.textDim)
+@@ -42,7 +51,7 @@ struct LibraryView: View {
+                           allowedContentTypes: [.audio, .mp3, .wav, .mpeg4Audio],
+                           allowsMultipleSelection: false) { result in
+                 if case let .success(urls) = result, let url = urls.first {
+-                    library.importFile(url)
++                    Task { await library.importFile(url) }
+                 }
+             }
+             .alert("Couldn't Import Track",
+@@ -56,6 +65,28 @@ struct LibraryView: View {
+         .preferredColorScheme(.dark)
+     }
+ 
++    private var onlineLink: some View {
++        NavigationLink {
++            OnlineLibraryView(online: online, deckID: deckID, onLoad: load)
++        } label: {
++            Label {
++                VStack(alignment: .leading, spacing: 2) {
++                    Text("Find tracks online").foregroundStyle(.white)
++                    TechLabel(text: "Free releases you can mix")
++                }
++            } icon: {
++                Image(systemName: "globe").foregroundStyle(accent)
++            }
++            .frame(minHeight: 44)
++        }
++        .listRowBackground(DJ.panel)
++    }
++
++    private func load(_ track: TrackRef) {
++        onPick(track)
++        dismiss()
++    }
++
+     @ViewBuilder
+     private func trackSection(_ title: String, tracks: [TrackRef]) -> some View {
+         if !tracks.isEmpty {
+@@ -71,8 +102,7 @@ struct LibraryView: View {
+ 
+     private func trackRow(_ track: TrackRef) -> some View {
+         Button {
+-            onPick(track)
+-            dismiss()
++            load(track)
+             Haptics.tap()
+         } label: {
+             HStack(spacing: 12) {
+@@ -84,7 +114,14 @@ struct LibraryView: View {
+                         .font(.body.weight(.medium))
+                         .foregroundStyle(.white)
+                         .lineLimit(1)
+-                    TechLabel(text: track.isBundled ? "INCLUDED LOOP" : "ON DEVICE")
++                    if let artist = track.artist {
++                        Text(artist).font(.caption).foregroundStyle(DJ.textDim).lineLimit(1)
++                    }
++                    if let origin = track.origin {
++                        LicenseLabel(license: origin.license)
++                    } else {
++                        TechLabel(text: track.isBundled ? "INCLUDED LOOP" : "ON DEVICE")
++                    }
+                 }
+                 Spacer(minLength: 8)
+                 if let bpm = bpm(fromTrackName: track.url.deletingPathExtension().lastPathComponent) {
+@@ -109,6 +146,10 @@ struct LibraryView: View {
+             }
+         }
+         .contextMenu {
++            if let origin = track.origin {
++                Link("Open on the \(origin.service)", destination: origin.pageURL)
++                Link("Licence: \(origin.license.label)", destination: origin.license.url)
++            }
+             if !track.isBundled {
+                 Button(role: .destructive) { library.removeImported(track) } label: {
+                     Label("Delete", systemImage: "trash")
+@@ -120,7 +161,10 @@ struct LibraryView: View {
+     private var filteredTracks: [TrackRef] {
+         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+         guard !query.isEmpty else { return library.tracks }
+-        return library.tracks.filter { $0.title.localizedCaseInsensitiveContains(query) }
++        return library.tracks.filter {
++            $0.title.localizedCaseInsensitiveContains(query)
++                || ($0.artist?.localizedCaseInsensitiveContains(query) ?? false)
++        }
+     }
+ 
+     private var bundledTracks: [TrackRef] { filteredTracks.filter(\.isBundled) }
+diff --git a/Sources/UI/OnlineLibraryView.swift b/Sources/UI/OnlineLibraryView.swift
+new file mode 100644
+index 0000000..5cc74cc
+--- /dev/null
++++ b/Sources/UI/OnlineLibraryView.swift
+@@ -0,0 +1,246 @@
++import SwiftUI
++
++/// Searches openly licensed releases. Pushed inside the library sheet's NavigationStack.
++struct OnlineLibraryView: View {
++    @ObservedObject var online: OnlineLibraryViewModel
++    var deckID: String
++    var onLoad: (TrackRef) -> Void
++
++    private static let genres = ["Techno", "House", "Dub", "Drum and bass", "Hip hop", "Ambient"]
++    private var accent: Color { DJ.accent(forDeckID: deckID) }
++
++    var body: some View {
++        List {
++            Section {
++                genreRow
++                Toggle("OK for paid gigs only", isOn: $online.commercialUseOnly)
++                    .tint(accent)
++                    .listRowBackground(DJ.panel)
++            } footer: {
++                Text("Free releases from the Internet Archive whose licence allows mixing. Licences are set by the uploader.")
++            }
++            results
++        }
++        .scrollContentBackground(.hidden)
++        .background(DJ.background)
++        .searchable(text: $online.query, placement: searchPlacement, prompt: "Artist, release or genre")
++        .onSubmit(of: .search) { runSearch() }
++        .onChange(of: online.commercialUseOnly) { runSearch() }
++        .navigationTitle("Find Online")
++        #if os(iOS)
++        .navigationBarTitleDisplayMode(.inline)
++        #endif
++        .task {
++            if online.searchPhase == .idle { await online.search() }
++        }
++    }
++
++    /// Keeps the field on screen: on iPhone a pushed list otherwise hides it until pulled down.
++    private var searchPlacement: SearchFieldPlacement {
++        #if os(iOS)
++        .navigationBarDrawer(displayMode: .always)
++        #else
++        .automatic
++        #endif
++    }
++
++    private var genreRow: some View {
++        ScrollView(.horizontal, showsIndicators: false) {
++            HStack(spacing: 8) {
++                ForEach(Self.genres, id: \.self) { genre in
++                    Button(genre) {
++                        online.query = genre
++                        runSearch()
++                    }
++                    .buttonStyle(.bordered)
++                    .tint(accent)
++                }
++            }
++        }
++        .listRowBackground(DJ.panel)
++    }
++
++    @ViewBuilder private var results: some View {
++        Section {
++            ForEach(online.releases) { release in
++                NavigationLink {
++                    OnlineReleaseView(online: online, release: release, deckID: deckID, onLoad: onLoad)
++                } label: {
++                    VStack(alignment: .leading, spacing: 3) {
++                        Text(release.title)
++                            .font(.body.weight(.medium))
++                            .foregroundStyle(.white)
++                            .lineLimit(2)
++                        if let artist = release.artist {
++                            Text(artist).font(.caption).foregroundStyle(DJ.textDim).lineLimit(1)
++                        }
++                        LicenseLabel(license: release.license)
++                    }
++                    .frame(minHeight: 44)
++                }
++                .listRowBackground(DJ.panel)
++            }
++            switch online.searchPhase {
++            case .loading:
++                ProgressView().frame(maxWidth: .infinity, minHeight: 44).listRowBackground(DJ.panel)
++            case let .failed(message):
++                RetryRow(message: message) { runSearch() }
++            case .loaded where online.releases.isEmpty && !online.hasMore:
++                Label("No matching releases", systemImage: "magnifyingglass")
++                    .foregroundStyle(DJ.textDim)
++                    .listRowBackground(DJ.panel)
++            case .loaded where online.hasMore:
++                Button("Show more") { Task { await online.loadMore() } }
++                    .tint(accent)
++                    .frame(maxWidth: .infinity, minHeight: 44)
++                    .listRowBackground(DJ.panel)
++            case .idle, .loaded:
++                EmptyView()
++            }
++        }
++    }
++
++    private func runSearch() { Task { await online.search() } }
++}
++
++private struct OnlineReleaseView: View {
++    @ObservedObject var online: OnlineLibraryViewModel
++    let release: OnlineRelease
++    let deckID: String
++    let onLoad: (TrackRef) -> Void
++    @State private var download: Task<Void, Never>?
++
++    private var accent: Color { DJ.accent(forDeckID: deckID) }
++
++    var body: some View {
++        List {
++            Section {
++                VStack(alignment: .leading, spacing: 6) {
++                    Text(release.title).font(.headline).foregroundStyle(.white)
++                    if let artist = release.artist {
++                        Text(artist).font(.subheadline).foregroundStyle(DJ.textDim)
++                    }
++                    LicenseLabel(license: release.license)
++                }
++                .listRowBackground(DJ.panel)
++                Link("Licence terms", destination: release.license.url)
++                    .tint(accent)
++                    .listRowBackground(DJ.panel)
++                Link("Open on the Internet Archive", destination: release.pageURL)
++                    .tint(accent)
++                    .listRowBackground(DJ.panel)
++            }
++            Section {
++                ForEach(online.tracks) { track in
++                    trackRow(track).listRowBackground(DJ.panel)
++                }
++                switch online.tracksPhase {
++                case .loading:
++                    ProgressView().frame(maxWidth: .infinity, minHeight: 44).listRowBackground(DJ.panel)
++                case let .failed(message):
++                    RetryRow(message: message) { Task { await online.open(release) } }
++                case .loaded where online.tracks.isEmpty:
++                    Text("This release has no audio the decks can play.")
++                        .foregroundStyle(DJ.textDim)
++                        .listRowBackground(DJ.panel)
++                case .idle, .loaded:
++                    EmptyView()
++                }
++            } header: {
++                TechLabel(text: "Tap a track to load Deck \(deckID)", color: accent.opacity(0.85))
++            } footer: {
++                if let error = online.downloadError {
++                    Text(error).foregroundStyle(.red)
++                }
++            }
++        }
++        .scrollContentBackground(.hidden)
++        .background(DJ.background)
++        .navigationTitle("Release")
++        #if os(iOS)
++        .navigationBarTitleDisplayMode(.inline)
++        #endif
++        .task { await online.open(release) }
++        // Leaving the screen means the deck is no longer waiting for this track.
++        .onDisappear { download?.cancel() }
++    }
++
++    private func trackRow(_ track: OnlineTrack) -> some View {
++        HStack(spacing: 12) {
++            Button { start(track, loadsDeck: true) } label: {
++                VStack(alignment: .leading, spacing: 2) {
++                    Text(track.title)
++                        .font(.body.weight(.medium))
++                        .foregroundStyle(track.fitsOnDeck ? .white : DJ.textDim)
++                        .lineLimit(2)
++                    TechLabel(text: detail(track))
++                }
++                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
++                .contentShape(Rectangle())
++            }
++            .accessibilityHint("Loads deck \(deckID)")
++
++            if online.downloadingID == track.id {
++                ProgressView().frame(width: 44, height: 44)
++            } else if online.isSaved(track) {
++                Image(systemName: "checkmark.circle.fill")
++                    .foregroundStyle(accent)
++                    .frame(width: 44, height: 44)
++                    .accessibilityLabel("In your library")
++            } else if track.fitsOnDeck {
++                Button { start(track, loadsDeck: false) } label: {
++                    Image(systemName: "arrow.down.circle")
++                        .foregroundStyle(accent)
++                        .frame(width: 44, height: 44)
++                        .contentShape(Rectangle())
++                }
++                .accessibilityLabel("Save \(track.title) to library")
++            }
++        }
++        .buttonStyle(.plain)
++        .disabled(!track.fitsOnDeck || online.downloadingID != nil)
++    }
++
++    private func detail(_ track: OnlineTrack) -> String {
++        var parts: [String] = []
++        if let seconds = track.durationSeconds {
++            parts.append(Duration.seconds(seconds.rounded()).formatted(.time(pattern: .minuteSecond)))
++        }
++        if let bytes = track.byteCount {
++            parts.append(bytes.formatted(.byteCount(style: .file)))
++        }
++        if !track.fitsOnDeck { parts.append("Too long for a deck") }
++        return parts.joined(separator: " · ")
++    }
++
++    private func start(_ track: OnlineTrack, loadsDeck: Bool) {
++        Haptics.tap()
++        download = Task {
++            guard let ref = await online.save(track), loadsDeck, !Task.isCancelled else { return }
++            onLoad(ref)
++        }
++    }
++}
++
++struct LicenseLabel: View {
++    let license: ContentLicense
++
++    var body: some View {
++        TechLabel(text: license.allowsCommercialUse
++                  ? license.label : "\(license.label) · non-commercial only",
++                  color: license.allowsCommercialUse ? .green.opacity(0.8) : .orange.opacity(0.9))
++    }
++}
++
++private struct RetryRow: View {
++    let message: String
++    let retry: () -> Void
++
++    var body: some View {
++        VStack(alignment: .leading, spacing: 8) {
++            Label(message, systemImage: "wifi.exclamationmark").foregroundStyle(DJ.textDim)
++            Button("Try again", action: retry).buttonStyle(.bordered)
++        }
++        .listRowBackground(DJ.panel)
++    }
++}
+diff --git a/Tests/LibraryViewModelTests.swift b/Tests/LibraryViewModelTests.swift
+new file mode 100644
+index 0000000..cbfae2b
+--- /dev/null
++++ b/Tests/LibraryViewModelTests.swift
+@@ -0,0 +1,127 @@
++import XCTest
++@testable import DJApp
++
++@MainActor
++final class LibraryViewModelTests: XCTestCase {
++    private var root: URL!
++    private var libraryDir: URL { root.appendingPathComponent("library", isDirectory: true) }
++
++    override func setUp() async throws {
++        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
++    }
++
++    override func tearDown() async throws {
++        try? FileManager.default.removeItem(at: root)
++    }
++
++    private func makeFile(_ path: String, _ contents: String) throws -> URL {
++        let url = root.appendingPathComponent(path)
++        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
++                                                withIntermediateDirectories: true)
++        try Data(contents.utf8).write(to: url)
++        return url
++    }
++
++    private func imported(_ library: LibraryViewModel) -> [TrackRef] {
++        library.tracks.filter { !$0.isBundled }
++    }
++
++    private let track = OnlineTrack(
++        id: "rel/a.mp3", title: "Hello / World 128", artist: "Someone",
++        durationSeconds: 200, byteCount: 5,
++        downloadURL: URL(string: "https://archive.org/download/rel/a.mp3")!,
++        origin: TrackOrigin(service: "Internet Archive", sourceID: "rel/a.mp3",
++                            pageURL: URL(string: "https://archive.org/details/rel")!,
++                            license: ContentLicense(licenseURL: "https://creativecommons.org/licenses/by/4.0/")!))
++
++    func testReadsManifestFromEarlierVersions() throws {
++        _ = try makeFile("library/my_song_98.mp3", "x")
++        try Data(#"["my_song_98.mp3","missing.mp3"]"#.utf8)
++            .write(to: libraryDir.appendingPathComponent("manifest.json"))
++        XCTAssertEqual(imported(LibraryViewModel(directory: libraryDir)).map(\.title), ["my_song_98"])
++    }
++
++    func testDifferentFilesWithTheSameNameAreBothKept() async throws {
++        let library = LibraryViewModel(directory: libraryDir)
++        await library.importFile(try makeFile("one/01 Intro.mp3", "first"))
++        await library.importFile(try makeFile("two/01 Intro.mp3", "second"))
++        await library.importFile(root.appendingPathComponent("one/01 Intro.mp3")) // same file again
++
++        let refs = imported(library)
++        XCTAssertNil(library.importError)
++        XCTAssertEqual(try refs.map { try String(contentsOf: $0.url, encoding: .utf8) }, ["first", "second"])
++        XCTAssertEqual(Set(refs.map(\.id)).count, 2)
++    }
++
++    func testFailedImportReportsAndLeavesLibraryAlone() async {
++        let library = LibraryViewModel(directory: libraryDir)
++        await library.importFile(root.appendingPathComponent("nope.mp3"))
++        XCTAssertNotNil(library.importError)
++        XCTAssertTrue(imported(library).isEmpty)
++    }
++
++    func testDownloadKeepsCreditAcrossRelaunch() throws {
++        let ref = try LibraryViewModel(directory: libraryDir)
++            .addDownload(track, from: try makeFile("tmp/download", "audio"))
++        XCTAssertNil(bpm(fromTrackName: ref.url.deletingPathExtension().lastPathComponent))
++
++        let reopened = LibraryViewModel(directory: libraryDir)
++        let saved = try XCTUnwrap(reopened.track(fromSourceID: "rel/a.mp3"))
++        XCTAssertEqual(saved.title, "Hello / World 128")
++        XCTAssertEqual(saved.artist, "Someone")
++        XCTAssertEqual(saved.origin, track.origin)
++        XCTAssertEqual(saved.url.pathExtension, "mp3")
++    }
++
++    func testOnlineSaveDownloadsOnceThenReusesLibraryCopy() async throws {
++        let library = LibraryViewModel(directory: libraryDir)
++        let catalog = StubCatalog(file: try makeFile("tmp/stub", "audio"))
++        let online = OnlineLibraryViewModel(library: library, catalog: catalog)
++
++        let first = await online.save(track)
++        XCTAssertNotNil(first)
++        XCTAssertTrue(online.isSaved(track))
++        // The stub's file has been moved, so a second download would fail.
++        let second = await online.save(track)
++        XCTAssertEqual(second, first)
++        XCTAssertNil(online.downloadError)
++    }
++
++    func testSearchSkipsPagesEmptiedByLicenceFiltering() async throws {
++        let online = OnlineLibraryViewModel(library: LibraryViewModel(directory: libraryDir),
++                                            catalog: StubCatalog(file: nil, emptyPages: 2))
++        await online.search()
++        XCTAssertEqual(online.releases.map(\.id), ["page3"])
++        await online.loadMore()
++        XCTAssertEqual(online.releases.map(\.id), ["page3", "page4"])
++    }
++
++    func testFailedDownloadIsReported() async {
++        let online = OnlineLibraryViewModel(library: LibraryViewModel(directory: libraryDir),
++                                            catalog: StubCatalog(file: nil))
++        let ref = await online.save(track)
++        XCTAssertNil(ref)
++        XCTAssertEqual(online.downloadError, OnlineCatalogError.busy.localizedDescription)
++        XCTAssertNil(online.downloadingID)
++    }
++}
++
++private struct StubCatalog: OnlineCatalog {
++    let file: URL?
++    var emptyPages = 0
++
++    func search(_ query: String, commercialUseOnly: Bool, page: Int) async throws -> OnlineSearchPage {
++        guard page > emptyPages else { return OnlineSearchPage(releases: [], hasMore: true) }
++        let release = OnlineRelease(
++            id: "page\(page)", title: "t", artist: nil,
++            license: ContentLicense(licenseURL: "https://creativecommons.org/licenses/by/4.0/")!,
++            pageURL: URL(string: "https://archive.org/details/page\(page)")!)
++        return OnlineSearchPage(releases: [release], hasMore: true)
++    }
++    func tracks(in release: OnlineRelease) async throws -> [OnlineTrack] { [] }
++    func download(_ track: OnlineTrack) async throws -> URL {
++        guard let file else { throw OnlineCatalogError.busy }
++        return file
++    }
++}
+diff --git a/Tests/OnlineCatalogTests.swift b/Tests/OnlineCatalogTests.swift
+new file mode 100644
+index 0000000..91d674e
+--- /dev/null
++++ b/Tests/OnlineCatalogTests.swift
+@@ -0,0 +1,129 @@
++import XCTest
++@testable import DJApp
++
++final class ContentLicenseTests: XCTestCase {
++    private func license(_ path: String) -> ContentLicense? {
++        ContentLicense(licenseURL: "http://creativecommons.org/\(path)")
++    }
++
++    func testReadsWhatEachLicenceAllows() {
++        XCTAssertEqual(license("licenses/by/3.0/")?.label, "CC BY 3.0")
++        XCTAssertEqual(license("licenses/by-sa/3.0/de/")?.allowsCommercialUse, true)
++        XCTAssertEqual(license("licenses/by-nc/4.0/")?.allowsCommercialUse, false)
++        XCTAssertEqual(license("licenses/by-nc/4.0/")?.allowsMixing, true)
++        XCTAssertEqual(license("licenses/by-nc-nd/3.0/")?.allowsMixing, false)
++        XCTAssertEqual(license("licenses/by-nd-nc/1.0/")?.allowsMixing, false)
++        XCTAssertEqual(license("publicdomain/zero/1.0/")?.label, "CC0")
++        XCTAssertEqual(license("publicdomain/mark/1.0/")?.allowsCommercialUse, true)
++    }
++
++    func testRejectsUnknownTerms() {
++        XCTAssertNil(license("licenses/sampling+/1.0/"))
++        XCTAssertNil(license(""))
++        XCTAssertNil(ContentLicense(licenseURL: "https://example.com/licenses/by/3.0/"))
++        XCTAssertNil(ContentLicense(licenseURL: "all rights reserved"))
++    }
++}
++
++/// Fixtures are trimmed from real archive.org responses.
++final class InternetArchiveCatalogTests: XCTestCase {
++    private let release = OnlineRelease(
++        id: "inoQuo070", title: "we are alive", artist: "inoQuo",
++        license: ContentLicense(licenseURL: "http://creativecommons.org/licenses/by-sa/3.0/")!,
++        pageURL: URL(string: "https://archive.org/details/inoQuo070")!)
++
++    private func searchQuery(_ query: String) -> [String: String] {
++        let url = InternetArchiveCatalog.searchURL(query: query, page: 2)
++        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
++        return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
++    }
++
++    func testSearchURLNeutralisesQuerySyntax() {
++        let query = searchQuery("deep-house) OR mediatype:movies NOT")
++        let q = query["q"] ?? ""
++        XCTAssertTrue(q.hasSuffix("AND deep AND house AND or AND mediatype AND movies AND not"), q)
++        XCTAssertEqual(query["page"], "2")
++        XCTAssertNil(query["sort"])
++    }
++
++    func testEmptySearchBrowsesMostDownloaded() {
++        let query = searchQuery("  ")
++        XCTAssertEqual(query["sort"], "downloads desc")
++    }
++
++    func testBackendErrorBodyIsReportedAsBusy() {
++        let body = Data(#"{"error":"[BACKEND_ERROR] Invalid or no response from Elasticsearch"}"#.utf8)
++        XCTAssertThrowsError(try InternetArchiveCatalog.parseSearch(body, commercialUseOnly: false)) {
++            XCTAssertEqual($0 as? OnlineCatalogError, .busy)
++        }
++    }
++
++    private let searchJSON = Data("""
++    {"response":{"numFound":3002,"start":0,"docs":[
++      {"identifier":"inoQuo070","title":"[inoQuo070] v.a. - we are alive","creator":"inoQuo",
++       "licenseurl":"http://creativecommons.org/licenses/by-sa/3.0/","downloads":5102},
++      {"identifier":"TachyonEp003","title":["EFFENDORF: DASEIN (EP)"],"creator":["a","b"],
++       "licenseurl":"http://creativecommons.org/licenses/by-nc/3.0/"},
++      {"identifier":"os029","title":"Skope - Buildings [os029]",
++       "licenseurl":"http://creativecommons.org/licenses/by-nd-nc/1.0/"},
++      {"identifier":"unlicensed","title":"x"}
++    ]}}
++    """.utf8)
++
++    func testParseSearchKeepsOnlyMixableReleases() throws {
++        let page = try InternetArchiveCatalog.parseSearch(searchJSON, commercialUseOnly: false)
++        XCTAssertEqual(page.releases.map(\.id), ["inoQuo070", "TachyonEp003"])
++        XCTAssertEqual(page.releases[1].title, "EFFENDORF: DASEIN (EP)")
++        XCTAssertEqual(page.releases[1].artist, "a, b")
++        XCTAssertTrue(page.hasMore)
++    }
++
++    func testParseSearchCanRequireCommercialUse() throws {
++        let page = try InternetArchiveCatalog.parseSearch(searchJSON, commercialUseOnly: true)
++        XCTAssertEqual(page.releases.map(\.id), ["inoQuo070"])
++    }
++
++    func testParseTracksPicksOnePlayableCopyPerTrack() throws {
++        let json = Data("""
++        {"files":[
++          {"name":"02 Mix #1?.mp3","source":"original","format":"VBR MP3","length":"3720.5","size":"90000000",
++           "title":"Label Mix","artist":"ORG"},
++          {"name":"01_Dadive_-_Indelible.afpk","source":"derivative","original":"01_Dadive_-_Indelible.flac","format":"Columbia Peaks"},
++          {"name":"01_Dadive_-_Indelible.flac","source":"original","format":"Flac","length":"372.05","size":"43060850"},
++          {"name":"01_Dadive_-_Indelible.mp3","source":"derivative","original":"01_Dadive_-_Indelible.flac","format":"VBR MP3","length":"06:12","size":"9515008"},
++          {"name":"01_Dadive_-_Indelible.ogg","source":"derivative","original":"01_Dadive_-_Indelible.flac","format":"Ogg Vorbis","length":"372.05"},
++          {"name":"03_secret.mp3","source":"original","format":"VBR MP3","private":"true"},
++          {"name":"cover.jpg","source":"original","format":"JPEG"}
++        ]}
++        """.utf8)
++        let tracks = try InternetArchiveCatalog.parseTracks(json, release: release)
++
++        XCTAssertEqual(tracks.count, 2)
++        XCTAssertEqual(tracks[0].id, "inoQuo070/01_Dadive_-_Indelible.mp3")
++        XCTAssertEqual(tracks[0].title, "01 Dadive - Indelible")
++        XCTAssertEqual(tracks[0].artist, "inoQuo")
++        XCTAssertEqual(tracks[0].durationSeconds, 372)
++        XCTAssertEqual(tracks[0].byteCount, 9_515_008)
++        XCTAssertTrue(tracks[0].fitsOnDeck)
++
++        XCTAssertEqual(tracks[1].title, "Label Mix")
++        XCTAssertEqual(tracks[1].artist, "ORG")
++        XCTAssertFalse(tracks[1].fitsOnDeck)
++        XCTAssertEqual(tracks[1].downloadURL.absoluteString,
++                       "https://archive.org/download/inoQuo070/02%20Mix%20%231%3F.mp3")
++    }
++
++    func testUnknownItemIsUnavailable() {
++        XCTAssertThrowsError(try InternetArchiveCatalog.parseTracks(Data("[]".utf8), release: release)) {
++            XCTAssertEqual($0 as? OnlineCatalogError, .unavailable)
++        }
++    }
++
++    func testParsesLengths() {
++        XCTAssertEqual(InternetArchiveCatalog.seconds(fromLength: "372.05"), 372.05)
++        XCTAssertEqual(InternetArchiveCatalog.seconds(fromLength: "06:12"), 372)
++        XCTAssertEqual(InternetArchiveCatalog.seconds(fromLength: "1:02:03"), 3723)
++        XCTAssertNil(InternetArchiveCatalog.seconds(fromLength: "0"))
++        XCTAssertNil(InternetArchiveCatalog.seconds(fromLength: "abc"))
++    }
++}
