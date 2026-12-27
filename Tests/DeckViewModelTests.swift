@@ -17,11 +17,22 @@ final class DeckViewModelTests: XCTestCase {
         XCTAssertEqual(a.effectiveBPM!, 128, accuracy: 0.01)
     }
 
-    func testSyncClampsToTempoRange() {
-        let slow = makeDeck(bpm: 100)
-        let fast = makeDeck(bpm: 200) // needs +100%, fader max is +8%
+    func testSyncMatchesHalfAndDoubleTime() {
+        let slow = makeDeck(bpm: 86)
+        let fast = makeDeck(bpm: 174)
         slow.sync(to: fast)
-        XCTAssertEqual(slow.tempoPercent, 8, accuracy: 0.001)
+        XCTAssertEqual(slow.effectiveBPM!, 87, accuracy: 0.01)
+        fast.sync(to: slow)
+        XCTAssertEqual(fast.effectiveBPM!, 174, accuracy: 0.01)
+    }
+
+    func testSyncRefusesTemposTooFarApart() {
+        let slow = makeDeck(bpm: 100)
+        let fast = makeDeck(bpm: 140)
+        slow.tempoPercent = 1
+        XCTAssertFalse(slow.canSync(to: fast))
+        slow.sync(to: fast)
+        XCTAssertEqual(slow.tempoPercent, 1, accuracy: 0.001)
     }
 
     func testSyncFollowsOtherDecksTempoFader() {

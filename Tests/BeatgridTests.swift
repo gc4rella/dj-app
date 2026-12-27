@@ -55,7 +55,7 @@ final class BeatgridTests: XCTestCase {
     }
 
     func testDetectsClickTrackBPMAndOffset() throws {
-        for bpm in [98.0, 124.0, 174.0] {
+        for bpm in [98.0, 124.0, 145.0, 174.0] {
             let grid = try XCTUnwrap(
                 BeatAnalyzer.analyze(buffer: clickBuffer(bpm: bpm, offset: 0.25, seconds: 30)),
                 "no grid for \(bpm) BPM")
@@ -75,6 +75,40 @@ final class BeatgridTests: XCTestCase {
         let loaded = try await TrackLoader.load(url: url, binsPerSecond: 200)
         let grid = try XCTUnwrap(BeatAnalyzer.analyze(buffer: loaded.buffer))
         XCTAssertEqual(grid.bpm, 122, accuracy: 0.5)
+    }
+
+    func testDetectsEveryBundledLoop() async throws {
+        for (file, bpm) in [("midnight_house_124", 124.0), ("warehouse_techno_132", 132),
+                            ("neon_garage_130", 130), ("acid_rush_128", 128)] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: file, withExtension: "wav")
+                ?? Bundle.main.url(forResource: file, withExtension: "wav", subdirectory: "DemoLoops"))
+            let loaded = try await TrackLoader.load(url: url, binsPerSecond: 200)
+            let grid = try XCTUnwrap(BeatAnalyzer.analyze(buffer: loaded.buffer), file)
+            XCTAssertEqual(grid.bpm, bpm, accuracy: 0.2, file)
+        }
+    }
+
+    func testGridHoldsOverALongTrack() throws {
+        let grid = try XCTUnwrap(
+            BeatAnalyzer.analyze(buffer: clickBuffer(bpm: 127.97, offset: 0.25, seconds: 300)))
+        let lastBeat = 0.25 + 638 * 60 / 127.97
+        XCTAssertEqual(grid.nearestBeat(to: lastBeat), lastBeat, accuracy: 0.02)
+        XCTAssertGreaterThan(grid.confidence, 0.5)
+    }
+
+    func testSilentIntroDoesNotSkewTheTempo() throws {
+        let grid = try XCTUnwrap(
+            BeatAnalyzer.analyze(buffer: clickBuffer(bpm: 120, offset: 31, seconds: 90)))
+        XCTAssertEqual(grid.bpm, 120, accuracy: 0.05)
+        XCTAssertEqual(grid.nearestBeat(to: 80), 80, accuracy: 0.02)
+    }
+
+    func testReturnsNilOnNoise() {
+        var generator = SystemRandomNumberGenerator()
+        let noise = (0..<44_100 * 20).map { _ in Float.random(in: -0.3...0.3, using: &generator) }
+        let buffer = TrackBuffer(channelCount: 1, frameCount: noise.count, sampleRate: 44_100)
+        buffer.copyChannel(0, from: noise)
+        XCTAssertNil(BeatAnalyzer.analyze(buffer: buffer))
     }
 
     func testReturnsNilOnSilence() {
