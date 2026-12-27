@@ -1,8 +1,10 @@
 import XCTest
 
 final class Live: XCTestCase {
+    /// The workflow takes the picture from outside, so a slow one can't fail the test.
     func shot(_ name: String) {
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/shots/\(name).png"))
+        FileManager.default.createFile(atPath: "/tmp/shots/\(name).req", contents: nil)
+        for _ in 0..<20 where !FileManager.default.fileExists(atPath: "/tmp/shots/\(name).png") { sleep(1) }
     }
     func testSearchDownloadLoad() {
         continueAfterFailure = false

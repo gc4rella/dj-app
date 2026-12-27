@@ -21,6 +21,7 @@ jobs:
           xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'generic/platform=iOS Simulator' -derivedDataPath dd -configuration Release CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|\*\* "
           xcrun simctl bootstatus $id >/dev/null
           xcrun simctl install $id dd/Build/Products/Release-iphonesimulator/DJApp.app
+          (while true; do for r in /tmp/shots/*.req; do [ -e "$r" ] && mv "$r" "$r.done" && xcrun simctl io $id screenshot "${r%.req}.png" >/dev/null 2>&1; done; sleep 0.5; done) &
           xcodebuild -project .tmpui/Live.xcodeproj -scheme Live -destination "id=$id" test 2>&1 | grep -E "LIVE|error:|Test Case|Executed|\*\* " | cut -c1-600
       - if: always()
         run: |
