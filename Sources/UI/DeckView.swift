@@ -1,10 +1,35 @@
 import SwiftUI
 
+/// How a compact deck gives up height on short phones, so that CUE and PLAY stay
+/// on screen without scrolling.
+struct CompactDeckLayout: Equatable {
+    var platterSize: CGFloat = 148
+    /// The deck selector above already names the track, so short screens drop the header.
+    var showsHeader = true
+    var waveformHeight: CGFloat = 88
+
+    /// Screen height at which a compact deck fits with everything at full size.
+    private static let fullHeight: CGFloat = 754
+
+    init() {}
+
+    init(screenHeight: CGFloat) {
+        var missing = max(0, Self.fullHeight - screenHeight)
+        if missing > 50 {
+            showsHeader = false
+            waveformHeight = 78
+            missing -= 60
+        }
+        platterSize = min(148, max(96, 148 - missing))
+    }
+}
+
 struct DeckView: View {
     @ObservedObject var deck: DeckViewModel
     /// Opposite deck, enables the SYNC pad.
     var syncWith: DeckViewModel?
     var compact: Bool = false
+    var compactLayout = CompactDeckLayout()
     var onBrowse: () -> Void
 
     @State private var showElapsed = false
@@ -12,10 +37,11 @@ struct DeckView: View {
 
     private var accent: Color { DJ.accent(forDeckID: deck.id) }
     private var loaded: Bool { deck.loadState == .loaded }
+    private var showsHeader: Bool { !compact || compactLayout.showsHeader }
 
     var body: some View {
         VStack(spacing: compact ? 6 : 10) {
-            header
+            if showsHeader { header }
             readouts
             loadStatus
             platter
@@ -57,17 +83,21 @@ struct DeckView: View {
                 }
             }
             Spacer(minLength: 4)
-            Button(action: onBrowse) {
-                Image(systemName: "music.note.list")
-                    .font(.system(size: compact ? 13 : 15, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(DJ.panelRaised))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(DJ.edge, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Load a track into deck \(deck.id)")
+            browseButton
         }
+    }
+
+    private var browseButton: some View {
+        Button(action: onBrowse) {
+            Image(systemName: "music.note.list")
+                .font(.system(size: compact ? 13 : 15, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(RoundedRectangle(cornerRadius: 6).fill(DJ.panelRaised))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(DJ.edge, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Load a track into deck \(deck.id)")
     }
 
     /// BPM + time as LED windows. Tapping the time flips elapsed/remaining.
@@ -95,7 +125,7 @@ struct DeckView: View {
         ZStack {
             PlatterView(positionSeconds: deck.positionSeconds,
                         isPlaying: deck.isPlaying, artwork: nil,
-                        size: compact ? 148 : 220,
+                        size: compact ? compactLayout.platterSize : 220,
                         accent: accent,
                         progress: deck.durationSeconds > 0 ? deck.positionSeconds / deck.durationSeconds : 0,
                         onScratchBegan: { deck.beginScratch() },
@@ -114,6 +144,10 @@ struct DeckView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .topTrailing) {
+            if !showsHeader { browseButton }
         }
     }
 

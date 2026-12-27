@@ -23,7 +23,8 @@ struct DJView: View {
                                  onBrowse: { browsingDeck = $0 },
                                  onListen: { showStreaming = true })
             } else {
-                focusedLayout(compactDeck: proxy.size.width < 600 || proxy.size.height < 700)
+                focusedLayout(compactDeck: proxy.size.width < 600 || proxy.size.height < 700,
+                              compactLayout: CompactDeckLayout(screenHeight: proxy.size.height))
             }
         }
         .background(
@@ -78,13 +79,14 @@ struct DJView: View {
         .padding(10)
     }
 
-    private func focusedLayout(compactDeck: Bool) -> some View {
+    private func focusedLayout(compactDeck: Bool, compactLayout: CompactDeckLayout) -> some View {
         VStack(spacing: 8) {
             performanceBar
-            waveStack.frame(height: 88)
+            waveStack.frame(height: compactDeck ? compactLayout.waveformHeight : 88)
             DeckFocusSelector(deckA: app.deckA, deckB: app.deckB, selection: $focusedDeckID)
             ScrollView(.vertical, showsIndicators: false) {
-                DeckView(deck: focusedDeck, syncWith: oppositeDeck, compact: compactDeck) {
+                DeckView(deck: focusedDeck, syncWith: oppositeDeck, compact: compactDeck,
+                         compactLayout: compactLayout) {
                     browsingDeck = focusedDeck
                 }
                 .id(focusedDeck.id)
