@@ -104,6 +104,13 @@ final class BeatgridTests: XCTestCase {
         XCTAssertGreaterThan(grid.confidence, 0.5)
     }
 
+    func testSilentIntroDoesNotSkewTheTempo() throws {
+        let grid = try XCTUnwrap(
+            BeatAnalyzer.analyze(buffer: clickBuffer(bpm: 120, offset: 31, seconds: 90)))
+        XCTAssertEqual(grid.bpm, 120, accuracy: 0.05)
+        XCTAssertEqual(grid.nearestBeat(to: 80), 80, accuracy: 0.02)
+    }
+
     func testReturnsNilOnNoise() {
         var generator = SystemRandomNumberGenerator()
         let noise = (0..<44_100 * 20).map { _ in Float.random(in: -0.3...0.3, using: &generator) }

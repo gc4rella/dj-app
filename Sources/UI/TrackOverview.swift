@@ -10,10 +10,9 @@ struct TrackOverview: View {
         let accent = DJ.accent(forDeckID: deck.id)
         GeometryReader { geo in
             Canvas { ctx, size in
-                guard deck.durationSeconds > 0, !deck.overview.isEmpty else { return }
-                func x(_ seconds: Double) -> CGFloat {
-                    CGFloat(seconds / deck.durationSeconds) * size.width
-                }
+                let duration = deck.durationSeconds
+                guard duration > 0, !deck.overview.isEmpty else { return }
+                let x = { (seconds: Double) in CGFloat(seconds / duration) * size.width }
                 let playhead = x(deck.positionSeconds)
                 let column = size.width / CGFloat(deck.overview.count)
                 var played = [Path](repeating: Path(), count: WaveformBand.allCases.count)
