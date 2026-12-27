@@ -189,7 +189,11 @@ struct DeckView: View {
             case .failed(let message):
                 Text(message).font(.caption2).foregroundStyle(.red).lineLimit(1)
             case .loaded:
-                TrackOverview(deck: deck)
+                if let error = deck.loadError {
+                    Text(error).font(.caption2).foregroundStyle(.red).lineLimit(1)
+                } else {
+                    TrackOverview(deck: deck)
+                }
             case .empty:
                 Color.clear
             }

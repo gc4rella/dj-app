@@ -22,9 +22,11 @@ final class BinningTests: XCTestCase {
             let step: Double = 2 * Double.pi * hz / 44_100
             for i in 0..<44_100 { samples.append(Float(0.5 * sin(step * Double(i)))) }
         }
-        let bands = samples.withUnsafeBufferPointer {
-            dominantBands($0.baseAddress!, frameCount: samples.count, framesPerBin: 441, sampleRate: 44_100)
-        }
+        // In two pieces, the way a long track is analyzed.
+        var analyzer = BandAnalyzer(framesPerBin: 441, sampleRate: 44_100)
+        Array(samples[..<66_150]).withUnsafeBufferPointer { analyzer.add($0) }
+        Array(samples[66_150...]).withUnsafeBufferPointer { analyzer.add($0) }
+        let bands = analyzer.dominantBands()
         XCTAssertEqual(bands.count, 300)
         XCTAssertEqual(bands[50], .low)
         XCTAssertEqual(bands[150], .mid)

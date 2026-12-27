@@ -70,6 +70,27 @@ final class DeckViewModelTests: XCTestCase {
         }
     }
 
+    func testFailedLoadLeavesThePreviousTrackPlayable() async throws {
+        let url = try writeLoop(bpm: 124)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let vm = DeckViewModel(id: "T", deck: Deck())
+        try await loadAndAnalyze(vm, url: url)
+        let title = vm.metadata.title
+        vm.togglePlay()
+
+        vm.load(url: URL(fileURLWithPath: "/nonexistent/track.wav"))
+        let deadline = Date().addingTimeInterval(5)
+        while vm.loadState == .loading, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+
+        XCTAssertEqual(vm.loadState, .loaded)
+        XCTAssertNotNil(vm.loadError)
+        XCTAssertEqual(vm.metadata.title, title)
+        XCTAssertTrue(vm.beatgridDetected)
+        XCTAssertTrue(vm.isPlaying)
+        vm.togglePlay()
+        XCTAssertFalse(vm.isPlaying)
+    }
+
     func testLoadDetectsBeatgridFromAudio() async throws {
         let url = try writeLoop(bpm: 124)
         defer { try? FileManager.default.removeItem(at: url) }

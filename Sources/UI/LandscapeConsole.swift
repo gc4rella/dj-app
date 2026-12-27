@@ -125,7 +125,7 @@ private struct ConsoleHeader: View {
     }
 
     private var failed: Bool {
-        if case .failed = deck.loadState { true } else { false }
+        if case .failed = deck.loadState { true } else { deck.loadError != nil }
     }
 
     private var subtitle: String {
@@ -133,7 +133,7 @@ private struct ConsoleHeader: View {
         case .empty: "Tap to load"
         case .loading: "Loading…"
         case .failed(let message): message
-        case .loaded: deck.metadata.artist
+        case .loaded: deck.loadError ?? deck.metadata.artist
         }
     }
 }
