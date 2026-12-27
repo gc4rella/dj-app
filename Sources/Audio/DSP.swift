@@ -26,12 +26,15 @@ func rate(forTempoPercent percent: Double) -> Double {
     1.0 + percent / 100.0
 }
 
-/// Playback rate used while the platter is being dragged. The audio head chases
-/// the finger's target in either direction, then settles to silence when caught up.
+/// Speed of the audio head on the next frame while the platter is being dragged.
+/// A critically damped follower: it glides to the finger's target without overshooting,
+/// so touch updates that arrive only 60 to 120 times a second still give continuous sound.
+/// The 12 ms response is short enough to feel attached to the finger.
 @inline(__always)
-func scratchPlaybackRate(distanceFrames: Double) -> Double {
-    guard abs(distanceFrames) >= 0.5 else { return 0 }
-    return min(max(distanceFrames / 32, -12), 12)
+func scratchVelocity(_ velocity: Double, distanceFrames: Double) -> Double {
+    let stiffness = 1 / (0.012 * EngineFormat.sampleRate)
+    let next = velocity + stiffness * (stiffness * distanceFrames - 2 * velocity)
+    return min(max(next, -12), 12)
 }
 
 /// Reduce a mono float buffer into min/max bins for waveform drawing.

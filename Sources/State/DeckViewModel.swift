@@ -283,7 +283,9 @@ final class DeckViewModel: ObservableObject, Identifiable {
 
     /// Called ~60Hz by the app to mirror the audio-thread playhead into published state.
     func refresh() {
-        if !isScratching { positionSeconds = deck.positionSeconds }
+        // Publishing redraws the whole deck, so stay quiet while nothing moves.
+        let position = deck.positionSeconds
+        if !isScratching, position != positionSeconds { positionSeconds = position }
         if isPlaying != deck.isPlaying { isPlaying = deck.isPlaying }
         // Without audio running the last measured peak is stale, so let the meter fall.
         let measured = isPlaying || isScratching ? deck.peakLevel * volume : 0
