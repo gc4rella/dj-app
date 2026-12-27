@@ -22,6 +22,9 @@ final class Live: XCTestCase {
             _ = XCTWaiter().wait(for: [ready], timeout: 60)
             // Odd rounds press at once; even rounds wait for the sheet to settle.
             if i % 2 == 0 { sleep(2) }
+            // The closing library sheet covers the button for a moment.
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: play)
+            _ = XCTWaiter().wait(for: [hittable], timeout: 30)
             NSLog("LIVE \(i) tapping play")
             play.tap()
             let ok = pause.waitForExistence(timeout: 6)
@@ -53,7 +56,10 @@ final class Live: XCTestCase {
         XCTAssertTrue(deck.waitForExistence(timeout: 240))
         let time = app.buttons["Remaining time"]
         let from = time.value as? String ?? "?"
-        app.buttons["Play deck A"].tap()
+        let button = app.buttons["Play deck A"]
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
+        _ = XCTWaiter().wait(for: [hittable], timeout: 30)
+        button.tap()
         let plays = app.buttons["Pause deck A"].waitForExistence(timeout: 6)
         sleep(4)
         let to = time.value as? String ?? "?"
