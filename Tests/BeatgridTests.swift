@@ -31,6 +31,14 @@ final class BeatgridTests: XCTestCase {
         XCTAssertTrue(grid.beats(in: 0.1...0.2).isEmpty)
     }
 
+    func testStartingBarMovesDownbeatsButNotBeats() {
+        let grid = Beatgrid(bpm: 120, firstBeatOffset: 0.1)
+        let moved = grid.startingBar(near: 7.05) // nearest beat is 7.1, two beats into its bar
+        XCTAssertEqual(moved.firstBeatOffset, 1.1, accuracy: 1e-9)
+        XCTAssertEqual(moved.beatPhase(at: 3.2), grid.beatPhase(at: 3.2), accuracy: 1e-9)
+        XCTAssertTrue(moved.beats(in: 7.05...7.15)[0].isDownbeat)
+    }
+
     // MARK: - Analyzer
 
     /// Click track with a known tempo and start offset, built directly in a buffer.

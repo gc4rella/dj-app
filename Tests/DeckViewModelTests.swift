@@ -122,6 +122,35 @@ final class DeckViewModelTests: XCTestCase {
         XCTAssertEqual(a.playheadSeconds, 3.0, accuracy: 0.001)
     }
 
+    func testBarStartIsRememberedForTheTrack() async throws {
+        let suite = "bar-start-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = try writeLoop(bpm: 120)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let track = TrackRef(id: "loop", title: "Loop", url: url, isBundled: false)
+
+        func loadedDeck() async throws -> DeckViewModel {
+            let vm = DeckViewModel(id: "T", deck: Deck(), defaults: defaults)
+            vm.load(track: track)
+            let deadline = Date().addingTimeInterval(15)
+            while !vm.beatgridDetected, Date() < deadline {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return vm
+        }
+
+        let first = try await loadedDeck()
+        XCTAssertFalse(first.barStartConfirmed)
+        let original = try XCTUnwrap(first.beatgrid)
+        first.seek(toSeconds: original.firstBeatOffset + 2 * original.secondsPerBeat)
+        first.setBarStart()
+        let second = try await loadedDeck()
+        XCTAssertTrue(second.barStartConfirmed)
+        XCTAssertEqual(second.beatgrid!.firstBeatOffset,
+                       original.firstBeatOffset + 2 * original.secondsPerBeat, accuracy: 0.001)
+    }
+
     func testRapidSecondLoadWinsOverFirst() async throws {
         let url1 = try writeLoop(bpm: 100)
         let url2 = try writeLoop(bpm: 140)

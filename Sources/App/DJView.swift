@@ -235,7 +235,14 @@ struct DeckWaveform: View {
                               - Double(gesture.translation.width) * secondsPerPoint)
                 }
                 .onEnded { _ in dragStartSeconds = nil })
+            .contextMenu {
+                Button("Start bars at the playhead", systemImage: "1.square") {
+                    deck.setBarStart(); Haptics.success()
+                }
+                .disabled(deck.beatgrid == nil)
+            }
             .accessibilityLabel("Deck \(deck.id) waveform")
+            .accessibilityAction(named: "Start bars at the playhead") { deck.setBarStart() }
             .accessibilityValue("\(Int(deck.positionSeconds)) seconds")
             .accessibilityAdjustableAction { direction in
                 let delta = direction == .increment ? 5.0 : -5.0
