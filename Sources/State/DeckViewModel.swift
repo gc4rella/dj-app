@@ -61,10 +61,10 @@ final class DeckViewModel: ObservableObject, Identifiable {
     private var trackID: String?
 
     /// Bumped per load; async work from a superseded load checks it and bails.
-    private(set) var loadGeneration = 0
+    private var loadGeneration = 0
     /// The load that put the current track on the deck; behind `loadGeneration` while
     /// another is loading, or when that one failed.
-    private var trackGeneration = 0
+    private(set) var trackGeneration = 0
     private var loading: Task<Void, Never>?
 
     func load(track: TrackRef) {

@@ -66,7 +66,7 @@ final class CoachModel: ObservableObject {
 
     private func tracksAreStillLoaded() -> Bool {
         guard let last = card?.transition.samples.last else { return false }
-        return last.a.loadID == deckA.loadGeneration && last.b.loadID == deckB.loadGeneration
+        return last.a.loadID == deckA.trackGeneration && last.b.loadID == deckB.trackGeneration
             && deckA.loadState == .loaded && deckB.loadState == .loaded
     }
 
@@ -104,7 +104,7 @@ final class CoachModel: ObservableObject {
         if canRetry != retryable { canRetry = retryable }
 
         for (side, deck) in [(DeckSide.a, deckA), (.b, deckB)] {
-            facts[side] = (deck.loadGeneration, TrackFacts(
+            facts[side] = (deck.trackGeneration, TrackFacts(
                 beatgrid: trustedBeatgrid(deck), barStartConfirmed: deck.barStartConfirmed, bassMap: deck.bassMap))
         }
     }
