@@ -11,14 +11,18 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      matrix: { variant: [pr2, pr2-and-pr10] }
+      matrix:
+        include:
+          - { variant: pr2, phone: iPhone 16 }
+          - { variant: with-pr9-and-pr10, phone: iPhone 16 }
+          - { variant: with-pr9-and-pr10, phone: iPhone SE (3rd generation) }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false, fetch-depth: 0 }
       - run: |
           set -o pipefail
-          if [ ${{ matrix.variant }} = pr2-and-pr10 ]; then
-            git -c user.name=t -c user.email=t@example.com merge --no-edit origin/claude/long-track-memory || exit 1
+          if [ ${{ matrix.variant }} = with-pr9-and-pr10 ]; then
+            git -c user.name=t -c user.email=t@example.com merge --no-edit origin/claude/long-track-memory origin/claude/small-phone-layout || exit 1
           fi
           if [ ${{ matrix.variant }} = without-row-fix ]; then sed -i '' '/^            .contentShape(Rectangle())$/d' Sources/UI/LibraryView.swift; ONLY=-only-testing:Live/Live/testBStress; fi
           # Trace who starts and stops the deck; these edits live only on this runner.
@@ -28,7 +32,7 @@ jobs:
           grep -rn DECKTRACE Sources
           ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj --no-document
           ruby .tmpui/gen.rb
-          id=$(xcrun simctl create p "iPhone SE (3rd generation)"); xcrun simctl boot $id
+          id=$(xcrun simctl create p "${{ matrix.phone }}"); xcrun simctl boot $id
           xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'generic/platform=iOS Simulator' -derivedDataPath dd -configuration Release CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|\*\* "
           xcrun simctl bootstatus $id >/dev/null
           xcrun simctl install $id dd/Build/Products/Release-iphonesimulator/DJApp.app

@@ -11,6 +11,7 @@ final class Live: XCTestCase {
     /// can't be relied on here: it reports the button as unreachable on an uncovered deck.
     @discardableResult func pressPlay() -> CGRect {
         let frame = play.frame
+        print("LIVE play button \(frame.minY) to \(frame.maxY), window \(app.windows.firstMatch.frame.height)")
         play.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         return frame
     }
