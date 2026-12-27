@@ -2,7 +2,7 @@ name: tmp-tests
 on:
   push:
     branches: [claude/project-thread-u6xt8k]
-    paths: [.tmpui/**, .github/workflows/tmp-tests.yml]
+    paths: [.github/workflows/tmp-tests.yml]
 permissions:
   contents: read
 jobs:
@@ -20,5 +20,9 @@ jobs:
           set -o pipefail
           cp .tmpui/merged.patch /tmp/
           if [ ${{ matrix.what }} = combined ]; then git fetch -q origin claude/project-thread-uyjlfs; git checkout -q c4ba5d55fd4f22011aa826a73f75a55d61bc17a5; git apply --index /tmp/merged.patch; fi
+          # This machine has no sound device and the test host hangs opening one; the other
+          # branch already skips that under tests, so do the same here, on the runner only.
+          [ ${{ matrix.what }} = pr2 ] && cp Sources/App/DJApp.swift /tmp/ && printf 'import SwiftUI\n@main\nstruct DJApp: App { var body: some Scene { WindowGroup { EmptyView() } } }\n' > Sources/App/DJApp.swift || true
           xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'platform=macOS' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test 2>&1 | grep -E "error:|\.swift.*warning:|failed|Executed|\*\* "
+          [ -f /tmp/DJApp.swift ] && cp /tmp/DJApp.swift Sources/App/DJApp.swift || true
           xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|\*\* "
