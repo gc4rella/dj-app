@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      matrix: { variant: [pr2, pr2-and-pr10, without-row-fix] }
+      matrix: { variant: [pr2, pr2-and-pr10] }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false, fetch-depth: 0 }

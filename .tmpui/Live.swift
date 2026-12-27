@@ -7,6 +7,14 @@ final class Live: XCTestCase {
     var pause: XCUIElement { app.buttons["Pause deck A"] }
     var time: String { app.buttons["Remaining time"].value as? String ?? "?" }
 
+    /// Touches the middle of the button, like a finger would. XCUITest's own hittable check
+    /// can't be relied on here: it reports the button as unreachable on an uncovered deck.
+    @discardableResult func pressPlay() -> CGRect {
+        let frame = play.frame
+        play.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        return frame
+    }
+
     func wait(_ format: String, _ element: XCUIElement, _ seconds: Double) -> Bool {
         let e = XCTNSPredicateExpectation(predicate: NSPredicate(format: format), object: element)
         return XCTWaiter().wait(for: [e], timeout: seconds) == .completed
@@ -21,17 +29,18 @@ final class Live: XCTestCase {
         guard row.waitForExistence(timeout: 10) else { print("LIVE \(i) no row \(title)"); return nil }
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let deck = app.buttons.matching(NSPredicate(format: "label == %@", "Deck A, \(title)")).firstMatch
-        guard deck.waitForExistence(timeout: 30), wait("hittable == true", play, 15) else {
-            print("LIVE \(i) PICK IGNORED \(title), library open \(app.navigationBars["Load Deck A"].exists)")
+        let closed = wait("exists == false", app.navigationBars["Load Deck A"], 15)
+        guard deck.waitForExistence(timeout: 30), closed else {
+            print("LIVE \(i) PICK IGNORED \(title), library closed \(closed)")
             return nil
         }
         if settle { sleep(2) }
         let from = time
-        play.tap()
+        let frame = pressPlay()
         let ok = pause.waitForExistence(timeout: 6)
         sleep(2)
-        print("LIVE \(i) \(title) settled \(settle) plays \(ok) time \(from) -> \(time)")
-        if !ok { play.tap(); print("LIVE \(i) second press plays \(pause.waitForExistence(timeout: 6))") }
+        print("LIVE \(i) button \(frame) \(title) settled \(settle) plays \(ok) time \(from) -> \(time)")
+        if !ok { pressPlay(); print("LIVE \(i) second press plays \(pause.waitForExistence(timeout: 6))") }
         return ok
     }
 
@@ -67,9 +76,9 @@ final class Live: XCTestCase {
         tracks.firstMatch.tap()
         let deck = app.buttons.matching(NSPredicate(format: "label == %@", "Deck A, \(title)")).firstMatch
         XCTAssertTrue(deck.waitForExistence(timeout: 240))
-        XCTAssertTrue(wait("hittable == true", play, 30))
+        XCTAssertTrue(wait("exists == false", app.navigationBars.firstMatch, 30))
         let from = time
-        play.tap()
+        pressPlay()
         let ok = pause.waitForExistence(timeout: 6)
         sleep(2)
         print("LIVE DOWNLOAD \(title) plays \(ok) time \(from) -> \(time)")
