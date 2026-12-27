@@ -38,14 +38,14 @@ final class DeckViewModel: ObservableObject, Identifiable {
     private var loadGeneration = 0
 
     func load(track: TrackRef) {
-        load(url: track.url, displayTitle: track.title)
+        load(url: track.url, displayTitle: track.title, displayArtist: track.artist)
     }
 
     func load(url: URL) {
-        load(url: url, displayTitle: nil)
+        load(url: url, displayTitle: nil, displayArtist: nil)
     }
 
-    private func load(url: URL, displayTitle: String?) {
+    private func load(url: URL, displayTitle: String?, displayArtist: String?) {
         loadState = .loading
         loadGeneration += 1
         let generation = loadGeneration
@@ -56,6 +56,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
                 deck.load(loaded.buffer)
                 metadata = loaded.metadata
                 if let displayTitle { metadata.title = displayTitle }
+                if let displayArtist { metadata.artist = displayArtist }
                 bins = loaded.bins
                 durationSeconds = loaded.durationSeconds
                 positionSeconds = 0

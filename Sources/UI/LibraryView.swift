@@ -3,17 +3,26 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @ObservedObject var library: LibraryViewModel
-    var deckID: String = "A"
+    var deckID: String
     var onPick: (TrackRef) -> Void
+    @StateObject private var online: OnlineLibraryViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var showImporter = false
     @State private var searchText = ""
+
+    init(library: LibraryViewModel, deckID: String = "A", onPick: @escaping (TrackRef) -> Void) {
+        self.library = library
+        self.deckID = deckID
+        self.onPick = onPick
+        _online = StateObject(wrappedValue: OnlineLibraryViewModel(library: library))
+    }
 
     private var accent: Color { DJ.accent(forDeckID: deckID) }
 
     var body: some View {
         NavigationStack {
             List {
+                onlineLink
                 if filteredTracks.isEmpty {
                     Label("No matching tracks", systemImage: "magnifyingglass")
                         .foregroundStyle(DJ.textDim)
@@ -42,7 +51,7 @@ struct LibraryView: View {
                           allowedContentTypes: [.audio, .mp3, .wav, .mpeg4Audio],
                           allowsMultipleSelection: false) { result in
                 if case let .success(urls) = result, let url = urls.first {
-                    library.importFile(url)
+                    Task { await library.importFile(url) }
                 }
             }
             .alert("Couldn't Import Track",
@@ -54,6 +63,28 @@ struct LibraryView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private var onlineLink: some View {
+        NavigationLink {
+            OnlineLibraryView(online: online, deckID: deckID, onLoad: load)
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Find tracks online").foregroundStyle(.white)
+                    TechLabel(text: "Free releases you can mix")
+                }
+            } icon: {
+                Image(systemName: "globe").foregroundStyle(accent)
+            }
+            .frame(minHeight: 44)
+        }
+        .listRowBackground(DJ.panel)
+    }
+
+    private func load(_ track: TrackRef) {
+        onPick(track)
+        dismiss()
     }
 
     @ViewBuilder
@@ -71,8 +102,7 @@ struct LibraryView: View {
 
     private func trackRow(_ track: TrackRef) -> some View {
         Button {
-            onPick(track)
-            dismiss()
+            load(track)
             Haptics.tap()
         } label: {
             HStack(spacing: 12) {
@@ -84,7 +114,14 @@ struct LibraryView: View {
                         .font(.body.weight(.medium))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    TechLabel(text: track.isBundled ? "INCLUDED LOOP" : "ON DEVICE")
+                    if let artist = track.artist {
+                        Text(artist).font(.caption).foregroundStyle(DJ.textDim).lineLimit(1)
+                    }
+                    if let origin = track.origin {
+                        LicenseLabel(license: origin.license)
+                    } else {
+                        TechLabel(text: track.isBundled ? "INCLUDED LOOP" : "ON DEVICE")
+                    }
                 }
                 Spacer(minLength: 8)
                 if let bpm = bpm(fromTrackName: track.url.deletingPathExtension().lastPathComponent) {
@@ -109,6 +146,10 @@ struct LibraryView: View {
             }
         }
         .contextMenu {
+            if let origin = track.origin {
+                Link("Open on the \(origin.service)", destination: origin.pageURL)
+                Link("Licence: \(origin.license.label)", destination: origin.license.url)
+            }
             if !track.isBundled {
                 Button(role: .destructive) { library.removeImported(track) } label: {
                     Label("Delete", systemImage: "trash")
@@ -120,7 +161,10 @@ struct LibraryView: View {
     private var filteredTracks: [TrackRef] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return library.tracks }
-        return library.tracks.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        return library.tracks.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
+                || ($0.artist?.localizedCaseInsensitiveContains(query) ?? false)
+        }
     }
 
     private var bundledTracks: [TrackRef] { filteredTracks.filter(\.isBundled) }
