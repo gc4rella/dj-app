@@ -11,6 +11,12 @@ final class DeckViewModel: ObservableObject, Identifiable {
     @Published var loadState: LoadState = .empty
     @Published private(set) var isPlaying = false
     @Published private(set) var isLooping = false
+    /// Length the beat-loop button uses, in beats.
+    @Published private(set) var loopBeats: Double = 4
+    /// Span of the running beat loop, nil when none is engaged.
+    @Published private(set) var beatLoop: Range<Double>?
+    /// Channel level after EQ, filter and volume fader; linear, with meter fall-off.
+    @Published private(set) var level: Double = 0
     @Published private(set) var positionSeconds: Double = 0
     @Published private(set) var durationSeconds: Double = 0
     @Published var bins: [WaveformBin] = []
@@ -26,6 +32,8 @@ final class DeckViewModel: ObservableObject, Identifiable {
     @Published var eqLow: Double = 0  { didSet { pushEQ() } }
     @Published var eqMid: Double = 0  { didSet { pushEQ() } }
     @Published var eqHigh: Double = 0 { didSet { pushEQ() } }
+    /// One-knob filter in [-1, 1]: left cuts highs, right cuts lows, 0 is off.
+    @Published var filter: Double = 0 { didSet { deck.setFilter(filter) } }
     /// Per-deck volume [0,1]; combined with the crossfader by MixerViewModel.
     @Published var volume: Double = 1 { didSet { onVolumeChange?(self) } }
 
@@ -54,6 +62,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
                 let loaded = try await TrackLoader.load(url: url, binsPerSecond: 200)
                 guard generation == loadGeneration else { return }
                 deck.load(loaded.buffer)
+                beatLoop = nil
                 metadata = loaded.metadata
                 if let displayTitle { metadata.title = displayTitle }
                 bins = loaded.bins
@@ -96,6 +105,52 @@ final class DeckViewModel: ObservableObject, Identifiable {
         deck.setLooping(isLooping)
     }
 
+    // MARK: - Beat loops
+
+    static let loopSizes: [Double] = [0.25, 0.5, 1, 2, 4, 8, 16, 32]
+
+    var canBeatLoop: Bool { loadState == .loaded && beatgrid != nil }
+
+    /// Loop `loopBeats` beats from the beat nearest the playhead, or release the loop.
+    func toggleBeatLoop() {
+        if beatLoop != nil { releaseBeatLoop(); return }
+        guard loadState == .loaded, let grid = beatgrid else { return }
+        engageLoop(grid.loop(beats: loopBeats, near: playheadSeconds))
+    }
+
+    /// Halve (-1) or double (+1) the loop length. A running loop keeps its start.
+    func resizeLoop(by step: Int) {
+        guard let index = Self.loopSizes.firstIndex(of: loopBeats),
+              Self.loopSizes.indices.contains(index + step) else { return }
+        let beats = Self.loopSizes[index + step]
+        if let running = beatLoop {
+            guard let grid = beatgrid else { return }
+            let resized = running.lowerBound..<(running.lowerBound + beats * grid.secondsPerBeat)
+            guard engageLoop(resized) else { return }
+        }
+        loopBeats = beats
+    }
+
+    /// False, changing nothing, when the loop would run past the end of the track.
+    @discardableResult
+    private func engageLoop(_ span: Range<Double>) -> Bool {
+        guard span.upperBound <= durationSeconds else { return false }
+        deck.setLoop(seconds: span)
+        beatLoop = span
+        return true
+    }
+
+    private func releaseBeatLoop() {
+        deck.setLoop(seconds: nil)
+        beatLoop = nil
+    }
+
+    /// Moving the playhead past a running loop means leaving it; otherwise the
+    /// audio thread would pull playback straight back.
+    private func releaseLoopIfPassed() {
+        if let running = beatLoop, positionSeconds >= running.upperBound { releaseBeatLoop() }
+    }
+
     /// Jump back to the cue point and pause (CDJ-style CUE tap).
     func cue() {
         guard loadState == .loaded else { return }
@@ -134,6 +189,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
         deck.endScratch()
         isScratching = false
         positionSeconds = deck.positionSeconds
+        releaseLoopIfPassed()
         if wasPlayingBeforeScratch {
             deck.play()
             isPlaying = true
@@ -167,7 +223,8 @@ final class DeckViewModel: ObservableObject, Identifiable {
         var deltaBeats = otherGrid.beatPhase(at: other.playheadSeconds)
                        - grid.beatPhase(at: playheadSeconds)
         if deltaBeats > 0.5 { deltaBeats -= 1 } else if deltaBeats < -0.5 { deltaBeats += 1 }
-        seek(toSeconds: playheadSeconds + deltaBeats * grid.secondsPerBeat)
+        // Not `seek`: a small phase shift near the end of a beat loop must wrap, not release it.
+        movePlayhead(toSeconds: playheadSeconds + deltaBeats * grid.secondsPerBeat)
     }
 
     /// SYNC is meaningful only when both decks know their BPM.
@@ -179,6 +236,11 @@ final class DeckViewModel: ObservableObject, Identifiable {
     /// immediately so the UI doesn't lag a display-link tick behind the finger.
     func seek(toSeconds seconds: Double) {
         guard loadState == .loaded else { return }
+        movePlayhead(toSeconds: seconds)
+        releaseLoopIfPassed()
+    }
+
+    private func movePlayhead(toSeconds seconds: Double) {
         let clamped = min(max(0, seconds), durationSeconds)
         deck.seek(toSeconds: clamped)
         positionSeconds = clamped
@@ -200,6 +262,10 @@ final class DeckViewModel: ObservableObject, Identifiable {
     func refresh() {
         if !isScratching { positionSeconds = deck.positionSeconds }
         if isPlaying != deck.isPlaying { isPlaying = deck.isPlaying }
+        // Without audio running the last measured peak is stale, so let the meter fall.
+        let measured = isPlaying || isScratching ? deck.peakLevel * volume : 0
+        let next = meterStep(from: level, measured: measured)
+        if next != level { level = next }
     }
 
     /// Combined gain set by the mixer (crossfader * volume).

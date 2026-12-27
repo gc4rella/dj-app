@@ -1,4 +1,5 @@
 import AVFAudio
+import Accelerate
 import AudioToolbox
 import CoreAudio
 import Darwin
@@ -54,6 +55,8 @@ final class Deck: @unchecked Sendable {
     private let rateValue = AtomicDouble(1)
     private let playing = AtomicFlag(false)
     private let looping = AtomicFlag(false)
+    private let loopRegion = AtomicBits(0)          // packed LoopRegion, 0 = no beat loop
+    private let peak = AtomicDouble(0)              // latest post-EQ peak, written by the meter tap
     private let scratching = AtomicFlag(false)
     private let scratchMoved = AtomicFlag(false)
     private let scratchHandoffTarget = AtomicDouble(0)
@@ -70,13 +73,20 @@ final class Deck: @unchecked Sendable {
     private var retired: [(bits: UInt, epoch: Int)] = []
 
     init() {
-        let eqUnit = AVAudioUnitEQ(numberOfBands: 3)
+        let eqUnit = AVAudioUnitEQ(numberOfBands: 5)
         eqUnit.bands[0].filterType = .lowShelf
         eqUnit.bands[0].frequency = 120;  eqUnit.bands[0].bypass = false
         eqUnit.bands[1].filterType = .parametric
         eqUnit.bands[1].frequency = 1_000; eqUnit.bands[1].bandwidth = 1.0; eqUnit.bands[1].bypass = false
         eqUnit.bands[2].filterType = .highShelf
         eqUnit.bands[2].frequency = 5_000; eqUnit.bands[2].bypass = false
+        // Bands 3 and 4 are the two halves of the FILTER knob, bypassed at its center.
+        eqUnit.bands[3].filterType = .resonantLowPass
+        eqUnit.bands[3].frequency = Float(FilterSetting.lowPassRange.upperBound)
+        eqUnit.bands[3].bandwidth = 1.4; eqUnit.bands[3].bypass = true
+        eqUnit.bands[4].filterType = .resonantHighPass
+        eqUnit.bands[4].frequency = Float(FilterSetting.highPassRange.lowerBound)
+        eqUnit.bands[4].bandwidth = 1.4; eqUnit.bands[4].bypass = true
         self.eq = eqUnit
         self.gain = AVAudioMixerNode()
 
@@ -91,6 +101,7 @@ final class Deck: @unchecked Sendable {
         let rateValue = self.rateValue
         let playing = self.playing
         let looping = self.looping
+        let loopRegion = self.loopRegion
         let scratching = self.scratching
         let scratchMoved = self.scratchMoved
         let scratchHandoffTarget = self.scratchHandoffTarget
@@ -125,6 +136,7 @@ final class Deck: @unchecked Sendable {
             let right = snap.right ?? left
             let rate = rateValue.load()
             let shouldLoop = looping.load()
+            let region = LoopRegion(bits: loopRegion.load())
             var pos = playhead.load()
 
             let out0 = ablPtr[0].mData!.assumingMemoryBound(to: Float.self)
@@ -142,6 +154,7 @@ final class Deck: @unchecked Sendable {
                     }
                 } else {
                     renderRate = rate
+                    if let region { pos = region.wrap(pos) }
                 }
                 if shouldLoop, pos >= Double(count) {
                     pos.formTruncatingRemainder(dividingBy: Double(count))
@@ -176,7 +189,8 @@ final class Deck: @unchecked Sendable {
                 }
                 if controlEpoch.load() != controlEpochAtStart {
                     playhead.store(controlledPlayhead.load())
-                } else if !isScratching, !shouldLoop, pos > Double(count - 1) {
+                } else if !isScratching, !shouldLoop, region == nil,
+                          pos > Double(count - 1) {
                     playing.store(false)
                 }
             }
@@ -207,6 +221,7 @@ final class Deck: @unchecked Sendable {
 
         playing.store(false)
         scratching.store(false)
+        loopRegion.store(0)
         controlledPlayhead.store(0)
         playhead.store(0)
         scratchMoved.store(false)
@@ -244,6 +259,18 @@ final class Deck: @unchecked Sendable {
         endControlUpdate()
     }
     func setLooping(_ enabled: Bool) { looping.store(enabled) }
+
+    /// Repeat the given span until cleared with nil. The playhead is caught when it
+    /// reaches the end, so a loop can be armed slightly ahead of its first beat.
+    /// Published as one atomic word: the render thread never sees half an update,
+    /// and engaging or resizing a loop doesn't disturb the buffer being rendered.
+    func setLoop(seconds span: Range<Double>?) {
+        guard let span else { loopRegion.store(0); return }
+        let lastFrame = max(0, frameCount.load() - 1)
+        let start = min(max(0, Int((span.lowerBound * EngineFormat.sampleRate).rounded())), lastFrame)
+        let end = min(max(0, Int((span.upperBound * EngineFormat.sampleRate).rounded())), lastFrame)
+        loopRegion.store(LoopRegion(start: start, end: end)?.bits ?? 0)
+    }
 
     func beginScratch() {
         let start = playhead.load()
@@ -301,6 +328,33 @@ final class Deck: @unchecked Sendable {
         eq.bands[0].gain = low; eq.bands[1].gain = mid; eq.bands[2].gain = high
     }
     func setGain(_ g: Float) { gain.outputVolume = g }
+
+    /// One-knob filter: -1 closes the low-pass, +1 closes the high-pass, 0 is off.
+    func setFilter(_ position: Double) {
+        let setting = FilterSetting(position: position)
+        if let hz = setting.lowPassHz { eq.bands[3].frequency = Float(hz) }
+        if let hz = setting.highPassHz { eq.bands[4].frequency = Float(hz) }
+        eq.bands[3].bypass = setting.lowPassHz == nil
+        eq.bands[4].bypass = setting.highPassHz == nil
+    }
+
+    /// Measure the level after EQ and filter. Call once the EQ is attached and connected.
+    func installMeter() {
+        let peak = self.peak
+        eq.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            guard let channels = buffer.floatChannelData else { return }
+            var highest: Float = 0
+            for c in 0..<Int(buffer.format.channelCount) {
+                var channelPeak: Float = 0
+                vDSP_maxmgv(channels[c], 1, &channelPeak, vDSP_Length(buffer.frameLength))
+                highest = max(highest, channelPeak)
+            }
+            peak.store(Double(highest))
+        }
+    }
+
+    /// Latest linear peak after EQ and filter, before the volume fader.
+    var peakLevel: Double { peak.load() }
 
     /// Odd epochs mark a main-thread control transaction; the render thread never
     /// publishes a playhead calculated across one of these transactions.

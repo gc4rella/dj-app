@@ -16,6 +16,11 @@ struct DJView: View {
         GeometryReader { proxy in
             if usesWideConsole(for: proxy.size) {
                 regularLayout
+            } else if LandscapeConsole.fits(proxy.size) {
+                LandscapeConsole(deckA: app.deckA, deckB: app.deckB, mixer: app.mixer,
+                                 size: proxy.size,
+                                 onBrowse: { browsingDeck = $0 },
+                                 onListen: { showStreaming = true })
             } else {
                 focusedLayout(compactDeck: proxy.size.width < 600 || proxy.size.height < 700)
             }
@@ -210,7 +215,7 @@ private struct DeckFocusSelector: View {
 
 /// Observes one deck directly so waveform position changes actually invalidate
 /// this view. Dragging the waveform seeks under the fixed playhead.
-private struct DeckWaveform: View {
+struct DeckWaveform: View {
     @ObservedObject var deck: DeckViewModel
     var color: Color
     @State private var dragStartSeconds: Double?

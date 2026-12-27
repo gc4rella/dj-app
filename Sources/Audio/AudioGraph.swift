@@ -25,6 +25,7 @@ final class AudioGraph: @unchecked Sendable {
         engine.connect(deck.sourceNode, to: deck.eq, format: format)
         engine.connect(deck.eq, to: deck.gain, format: format)
         engine.connect(deck.gain, to: engine.mainMixerNode, format: format)
+        deck.installMeter()
     }
 
     private func configureSession() {
