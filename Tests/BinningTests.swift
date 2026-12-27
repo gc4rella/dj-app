@@ -15,6 +15,27 @@ final class BinningTests: XCTestCase {
         XCTAssertEqual(bins[3], WaveformBin(min: -0.1, max: 0.9))
     }
 
+    func testBandsFollowTheSound() {
+        // One second each of bass, voice-range and cymbal-range tone.
+        let samples = [60.0, 900, 9_000].flatMap { hz in
+            (0..<44_100).map { Float(0.5 * sin(2 * .pi * hz * Double($0) / 44_100)) }
+        }
+        let bands = samples.withUnsafeBufferPointer {
+            dominantBands($0.baseAddress!, frameCount: samples.count, framesPerBin: 441, sampleRate: 44_100)
+        }
+        XCTAssertEqual(bands.count, 300)
+        XCTAssertEqual([bands[50], bands[150], bands[250]], [.low, .mid, .high])
+    }
+
+    func testOverviewKeepsPeaksAndShortTracks() {
+        var bins = [WaveformBin](repeating: WaveformBin(min: -0.1, max: 0.1, band: .high), count: 1_000)
+        bins[555] = WaveformBin(min: -0.9, max: 0.8, band: .low)
+        let overview = overviewBins(bins, columns: 100)
+        XCTAssertEqual(overview.count, 100)
+        XCTAssertEqual(overview[55], WaveformBin(min: -0.9, max: 0.8, band: .high))
+        XCTAssertEqual(overviewBins(Array(bins.prefix(10)), columns: 100).count, 10)
+    }
+
     func testRaggedTailBin() {
         let mono: [Float] = [0.3, 0.4, 0.7] // 3 frames, 2 per bin -> 2 bins (last ragged)
         let bins = mono.withUnsafeBufferPointer {

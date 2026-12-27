@@ -56,6 +56,56 @@ func computeWaveformBins(_ ptr: UnsafePointer<Float>, frameCount: Int, framesPer
     return bins
 }
 
+/// The band that stands out in each bin: bass below about 200 Hz, highs above about 3 kHz.
+/// Each band is judged against its own average over the track, because music carries far
+/// more energy in the bass and everything would otherwise count as low.
+func dominantBands(_ samples: UnsafePointer<Float>, frameCount: Int, framesPerBin: Int,
+                   sampleRate: Double) -> [WaveformBand] {
+    guard frameCount > 0, framesPerBin > 0 else { return [] }
+    func coefficient(_ hz: Double) -> Float { Float(1 - exp(-2 * .pi * hz / sampleRate)) }
+    let bass = coefficient(200)
+    let treble = coefficient(3_000)
+    // Two one-pole stages per split, for a slope steep enough to tell a kick from a voice.
+    var low1: Float = 0, low2: Float = 0, body1: Float = 0, body2: Float = 0
+    var energies = [SIMD3<Float>]()
+    energies.reserveCapacity(frameCount / framesPerBin + 1)
+    var start = 0
+    while start < frameCount {
+        let end = Swift.min(start + framesPerBin, frameCount)
+        var sum = SIMD3<Float>()
+        for i in start..<end {
+            let x = samples[i]
+            low1 += bass * (x - low1)
+            low2 += bass * (low1 - low2)
+            body1 += treble * (x - body1)
+            body2 += treble * (body1 - body2)
+            let bands = SIMD3(low2, body2 - low2, x - body2)
+            sum += bands * bands
+        }
+        energies.append(sum / Float(end - start))
+        start = end
+    }
+    let average = energies.reduce(SIMD3<Float>(), +) / Float(energies.count)
+    let scale = SIMD3<Float>(repeating: 1) / (average + SIMD3(repeating: 1e-9))
+    return energies.map { energy in
+        let relative = energy * scale
+        if relative.x >= relative.y, relative.x >= relative.z { return .low }
+        return relative.y >= relative.z ? .mid : .high
+    }
+}
+
+/// Shrink a whole track to at most `columns` bins for the overview strip.
+func overviewBins(_ bins: [WaveformBin], columns: Int) -> [WaveformBin] {
+    guard columns > 0, bins.count > columns else { return bins }
+    return (0..<columns).map { column in
+        let slice = bins[(column * bins.count / columns)..<((column + 1) * bins.count / columns)]
+        var counts = [0, 0, 0]
+        for bin in slice { counts[Int(bin.band.rawValue)] += 1 }
+        let band = WaveformBand.allCases.max { counts[Int($0.rawValue)] < counts[Int($1.rawValue)] }!
+        return WaveformBin(min: slice.map(\.min).min()!, max: slice.map(\.max).max()!, band: band)
+    }
+}
+
 /// Frames-per-bin for a target bins-per-second resolution.
 func framesPerBin(binsPerSecond: Double, sampleRate: Double) -> Int {
     max(1, Int((sampleRate / binsPerSecond).rounded()))
