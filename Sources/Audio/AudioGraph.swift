@@ -14,10 +14,10 @@ final class AudioGraph: @unchecked Sendable {
         componentSubType: kAudioUnitSubType_PeakLimiter,
         componentManufacturer: kAudioUnitManufacturer_Apple,
         componentFlags: 0, componentFlagsMask: 0))
-    private static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                              sampleRate: EngineFormat.sampleRate,
-                                              channels: AVAudioChannelCount(EngineFormat.channelCount),
-                                              interleaved: false)!
+    private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                       sampleRate: EngineFormat.sampleRate,
+                                       channels: AVAudioChannelCount(EngineFormat.channelCount),
+                                       interleaved: false)!
 
     /// Called on the main actor when the engine could not be brought back after the
     /// system stopped it.
@@ -29,8 +29,8 @@ final class AudioGraph: @unchecked Sendable {
         configureSession()
         engine.attach(master)
         engine.attach(limiter)
-        engine.connect(master, to: limiter, format: Self.format)
-        engine.connect(limiter, to: engine.mainMixerNode, format: Self.format)
+        engine.connect(master, to: limiter, format: format)
+        engine.connect(limiter, to: engine.mainMixerNode, format: format)
         // Fast enough to catch a kick drum, with a short release to avoid pumping.
         AudioUnitSetParameter(limiter.audioUnit, kLimiterParam_AttackTime, kAudioUnitScope_Global, 0, 0.002, 0)
         AudioUnitSetParameter(limiter.audioUnit, kLimiterParam_DecayTime, kAudioUnitScope_Global, 0, 0.05, 0)
@@ -43,9 +43,9 @@ final class AudioGraph: @unchecked Sendable {
         engine.attach(deck.sourceNode)
         engine.attach(deck.eq)
         engine.attach(deck.gain)
-        engine.connect(deck.sourceNode, to: deck.eq, format: Self.format)
-        engine.connect(deck.eq, to: deck.gain, format: Self.format)
-        engine.connect(deck.gain, to: master, format: Self.format)
+        engine.connect(deck.sourceNode, to: deck.eq, format: format)
+        engine.connect(deck.eq, to: deck.gain, format: format)
+        engine.connect(deck.gain, to: master, format: format)
         deck.installMeter()
     }
 
