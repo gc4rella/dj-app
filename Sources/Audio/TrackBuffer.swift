@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// Decoded audio held as raw per-channel float buffers.
@@ -59,11 +60,13 @@ final class TrackBuffer: @unchecked Sendable {
     func monoMix(_ range: Range<Int>) -> [Float] {
         precondition(range.lowerBound >= 0 && range.upperBound <= frameCount, "range out of bounds")
         var out = [Float](repeating: 0, count: range.count)
-        for p in channels {
-            for i in out.indices { out[i] += p[range.lowerBound + i] }
+        var share = 1 / Float(channelCount)
+        out.withUnsafeMutableBufferPointer { mix in
+            guard let base = mix.baseAddress else { return }
+            for p in channels {
+                vDSP_vsma(p + range.lowerBound, 1, &share, base, 1, base, 1, vDSP_Length(range.count))
+            }
         }
-        let inv = Float(1) / Float(channelCount)
-        for i in out.indices { out[i] *= inv }
         return out
     }
 }

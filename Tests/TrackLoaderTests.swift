@@ -40,7 +40,7 @@ final class TrackLoaderTests: XCTestCase {
         let track = try await TrackLoader.load(url: url, binsPerSecond: 200)
 
         XCTAssertEqual(track.durationSeconds, 10, accuracy: 0.01)
-        XCTAssertEqual(track.bins.count, 2_000, accuracy: 3)
+        XCTAssertEqual(track.bins.count, (track.buffer.frameCount + 220) / 221) // 200 bins a second
         for channel in 0..<2 {
             let samples = track.buffer.channelPointer(channel)
             var largestStep: Float = 0

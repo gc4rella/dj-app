@@ -380,7 +380,7 @@ final class CoachModelTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: faster) }
         deckB.load(url: faster)
         let deadline = Date().addingTimeInterval(30)
-        while deckB.bassMap == nil || !deckA.beatgridDetected || !deckB.beatgridDetected {
+        while deckB.loadState != .loaded || deckB.bassMap == nil || !deckA.beatgridDetected || !deckB.beatgridDetected {
             guard Date() < deadline else { XCTFail("analysis timed out"); return nil }
             try await Task.sleep(for: .milliseconds(20))
         }
