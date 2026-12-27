@@ -18,10 +18,10 @@ jobs:
           ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj --no-document
           ruby .tmpui/gen.rb
           id=$(xcrun simctl create p "iPhone 16"); xcrun simctl boot $id
-          xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'generic/platform=iOS Simulator' -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|\*\* "
+          xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'generic/platform=iOS Simulator' -derivedDataPath dd -configuration Release CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|\*\* "
           xcrun simctl bootstatus $id >/dev/null
-          xcrun simctl install $id dd/Build/Products/Debug-iphonesimulator/DJApp.app
-          xcodebuild -project .tmpui/Live.xcodeproj -scheme Live -destination "id=$id" test 2>&1 | grep -vE "not stripping|^\s*t = " | tail -150
+          xcrun simctl install $id dd/Build/Products/Release-iphonesimulator/DJApp.app
+          xcodebuild -project .tmpui/Live.xcodeproj -scheme Live -destination "id=$id" test 2>&1 | grep -E "LIVE|error:|Test Case|Executed|\*\* " | cut -c1-600
       - if: always()
         run: |
           for f in /tmp/shots/*.png; do n=$(basename $f .png); sips -Z 1300 -s format jpeg -s formatOptions 65 $f --out s.jpg >/dev/null; base64 -b 200 -i s.jpg | sed "s/^/IMG-$n=/"; done

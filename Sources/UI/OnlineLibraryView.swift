@@ -23,7 +23,7 @@ struct OnlineLibraryView: View {
         }
         .scrollContentBackground(.hidden)
         .background(DJ.background)
-        .searchable(text: $online.query, prompt: "Artist, release or genre")
+        .searchable(text: $online.query, placement: searchPlacement, prompt: "Artist, release or genre")
         .onSubmit(of: .search) { runSearch() }
         .onChange(of: online.commercialUseOnly) { runSearch() }
         .navigationTitle("Find Online")
@@ -33,6 +33,15 @@ struct OnlineLibraryView: View {
         .task {
             if online.searchPhase == .idle { await online.search() }
         }
+    }
+
+    /// Keeps the field on screen: on iPhone a pushed list otherwise hides it until pulled down.
+    private var searchPlacement: SearchFieldPlacement {
+        #if os(iOS)
+        .navigationBarDrawer(displayMode: .always)
+        #else
+        .automatic
+        #endif
     }
 
     private var genreRow: some View {
