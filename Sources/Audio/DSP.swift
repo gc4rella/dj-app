@@ -56,41 +56,56 @@ func computeWaveformBins(_ ptr: UnsafePointer<Float>, frameCount: Int, framesPer
     return bins
 }
 
-/// The band that stands out in each bin: bass below about 200 Hz, highs above about 3 kHz.
-/// Each band is judged against its own average over the track, because music carries far
-/// more energy in the bass and everything would otherwise count as low.
-func dominantBands(_ samples: UnsafePointer<Float>, frameCount: Int, framesPerBin: Int,
-                   sampleRate: Double) -> [WaveformBand] {
-    guard frameCount > 0, framesPerBin > 0 else { return [] }
-    func coefficient(_ hz: Double) -> Float { Float(1 - exp(-2 * .pi * hz / sampleRate)) }
-    let bass = coefficient(200)
-    let treble = coefficient(3_000)
+/// Finds the band that stands out in each bin: bass below about 200 Hz, highs above about
+/// 3 kHz. Each band is judged against its own average over the track, because music carries
+/// far more energy in the bass and everything would otherwise count as low.
+/// The track can arrive in pieces, so it never needs a second copy in memory.
+struct BandAnalyzer {
+    private let framesPerBin: Int
+    private let bass: Float
+    private let treble: Float
     // Two one-pole stages per split, for a slope steep enough to tell a kick from a voice.
-    var low1: Float = 0, low2: Float = 0, body1: Float = 0, body2: Float = 0
-    var energies = [SIMD3<Float>]()
-    energies.reserveCapacity(frameCount / framesPerBin + 1)
-    var start = 0
-    while start < frameCount {
-        let end = Swift.min(start + framesPerBin, frameCount)
-        var sum = SIMD3<Float>()
-        for i in start..<end {
-            let x = samples[i]
-            low1 += bass * (x - low1)
-            low2 += bass * (low1 - low2)
-            body1 += treble * (x - body1)
-            body2 += treble * (body1 - body2)
-            let bands = SIMD3(low2, body2 - low2, x - body2)
-            sum += bands * bands
-        }
-        energies.append(sum / Float(end - start))
-        start = end
+    private var low1: Float = 0, low2: Float = 0, body1: Float = 0, body2: Float = 0
+    private var energies = [SIMD3<Float>]()
+
+    init(framesPerBin: Int, sampleRate: Double) {
+        precondition(framesPerBin > 0, "framesPerBin must be > 0")
+        func coefficient(_ hz: Double) -> Float { Float(1 - exp(-2 * .pi * hz / sampleRate)) }
+        self.framesPerBin = framesPerBin
+        bass = coefficient(200)
+        treble = coefficient(3_000)
     }
-    let average = energies.reduce(SIMD3<Float>(), +) / Float(energies.count)
-    let scale = SIMD3<Float>(repeating: 1) / (average + SIMD3(repeating: 1e-9))
-    return energies.map { energy in
-        let relative = energy * scale
-        if relative.x >= relative.y, relative.x >= relative.z { return .low }
-        return relative.y >= relative.z ? .mid : .high
+
+    /// Every piece but the last must be a whole number of bins long.
+    mutating func add(_ samples: UnsafeBufferPointer<Float>) {
+        var start = 0
+        while start < samples.count {
+            let end = Swift.min(start + framesPerBin, samples.count)
+            var sum = SIMD3<Float>()
+            for i in start..<end {
+                let x = samples[i]
+                low1 += bass * (x - low1)
+                low2 += bass * (low1 - low2)
+                body1 += treble * (x - body1)
+                body2 += treble * (body1 - body2)
+                let bands = SIMD3(low2, body2 - low2, x - body2)
+                sum += bands * bands
+            }
+            energies.append(sum / Float(end - start))
+            start = end
+        }
+    }
+
+    /// One band per bin of everything added so far.
+    func dominantBands() -> [WaveformBand] {
+        guard !energies.isEmpty else { return [] }
+        let average = energies.reduce(SIMD3<Float>(), +) / Float(energies.count)
+        let scale = SIMD3<Float>(repeating: 1) / (average + SIMD3(repeating: 1e-9))
+        return energies.map { energy in
+            let relative = energy * scale
+            if relative.x >= relative.y, relative.x >= relative.z { return .low }
+            return relative.y >= relative.z ? .mid : .high
+        }
     }
 }
 

@@ -296,6 +296,12 @@ final class Deck: @unchecked Sendable {
         endControlUpdate()
     }
 
+    /// Number of tracks held in memory: the current one and any that can't be freed yet.
+    var tracksInMemory: Int { live.count }
+
+    /// Free replaced tracks as soon as that is safe. Cheap enough to call on every screen refresh.
+    func reclaimMemory() { if !retired.isEmpty { drainRetired() } }
+
     /// Free retired snapshots/buffers once the render thread has advanced ≥2 epochs past
     /// the swap (a conservative grace period guaranteeing no in-flight render still holds them).
     private func drainRetired() {

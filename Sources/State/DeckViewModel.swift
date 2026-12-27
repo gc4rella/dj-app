@@ -9,6 +9,8 @@ final class DeckViewModel: ObservableObject, Identifiable {
 
     @Published var metadata = TrackMetadata(title: "No Track", artist: "—")
     @Published var loadState: LoadState = .empty
+    /// Why the last track didn't load, while the deck carries on with the one it had.
+    @Published private(set) var loadError: String?
     @Published private(set) var isPlaying = false
     @Published private(set) var isLooping = false
     /// Length the beat-loop button uses, in beats.
@@ -59,7 +61,11 @@ final class DeckViewModel: ObservableObject, Identifiable {
     private var trackID: String?
 
     /// Bumped per load; async work from a superseded load checks it and bails.
-    private(set) var loadGeneration = 0
+    private var loadGeneration = 0
+    /// The load that put the current track on the deck; behind `loadGeneration` while
+    /// another is loading, or when that one failed.
+    private(set) var trackGeneration = 0
+    private var loading: Task<Void, Never>?
 
     func load(track: TrackRef) {
         load(url: track.url, displayTitle: track.title, trackID: track.id)
@@ -71,14 +77,17 @@ final class DeckViewModel: ObservableObject, Identifiable {
 
     private func load(url: URL, displayTitle: String?, trackID: String?) {
         loadState = .loading
+        loadError = nil
         loadGeneration += 1
         let generation = loadGeneration
-        bassMap = nil
-        Task {
+        loading?.cancel()   // don't keep decoding a track nobody wants any more
+        loading = Task {
             do {
                 let loaded = try await TrackLoader.load(url: url, binsPerSecond: 200)
                 guard generation == loadGeneration else { return }
                 deck.load(loaded.buffer)
+                trackGeneration = generation
+                bassMap = nil
                 beatLoop = nil
                 self.trackID = trackID
                 metadata = loaded.metadata
@@ -96,17 +105,25 @@ final class DeckViewModel: ObservableObject, Identifiable {
                 let buffer = loaded.buffer
                 Task {
                     let map = await Task.detached(priority: .utility) { BassMap(buffer: buffer) }.value
-                    if generation == loadGeneration { bassMap = map }
+                    if generation == trackGeneration { bassMap = map }
                 }
                 let detected = await Task.detached(priority: .utility) {
                     BeatAnalyzer.analyze(buffer: buffer)
                 }.value
-                guard generation == loadGeneration, let detected else { return }
+                guard generation == trackGeneration, let detected else { return }
                 showGrid(detected)
                 beatgridDetected = true
             } catch {
                 guard generation == loadGeneration else { return }
-                loadState = .failed(error.localizedDescription)
+                if durationSeconds > 0 {
+                    // The previous track is still on the deck, maybe playing: keep it in hand.
+                    loadError = error.localizedDescription
+                    loadState = .loaded
+                    try? await Task.sleep(for: .seconds(6))
+                    if generation == loadGeneration { loadError = nil }
+                } else {
+                    loadState = .failed(error.localizedDescription)
+                }
             }
         }
     }
@@ -329,6 +346,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
 
     /// Called ~60Hz by the app to mirror the audio-thread playhead into published state.
     func refresh() {
+        deck.reclaimMemory()
         // Publishing redraws the whole deck, so stay quiet while nothing moves.
         let position = deck.positionSeconds
         if !isScratching, position != positionSeconds { positionSeconds = position }
@@ -343,7 +361,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
 
     /// This deck's state right now, for the coach's recording of a transition.
     func sample(crossfaderGain: Double) -> DeckSample {
-        DeckSample(loadID: loadGeneration, isPlaying: deck.isPlaying, position: playheadSeconds,
+        DeckSample(loadID: trackGeneration, isPlaying: deck.isPlaying, position: playheadSeconds,
                    tempoPercent: tempoPercent, volume: volume,
                    eqLow: eqLow, eqMid: eqMid, eqHigh: eqHigh, filter: filter,
                    isLooping: isLooping, beatLoop: beatLoop,

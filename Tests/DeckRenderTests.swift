@@ -64,6 +64,17 @@ final class DeckRenderTests: XCTestCase {
         XCTAssertEqual(samples.last, 0)
     }
 
+    func testReplacedTrackIsFreedOnceItsFadeOutHasPlayed() throws {
+        deck.play()
+        _ = try render(blocks: 2)
+        deck.load(sine())
+        deck.reclaimMemory()
+        XCTAssertEqual(deck.tracksInMemory, 2) // the audio thread may still be reading it
+        _ = try render(blocks: 2)
+        deck.reclaimMemory()
+        XCTAssertEqual(deck.tracksInMemory, 1)
+    }
+
     /// With small buffers a fade-in spans several callbacks, so a change can land mid-fade.
     func testInterruptedFadeInDoesNotClick() throws {
         deck.seek(toSeconds: 1.0025)
