@@ -125,7 +125,7 @@ struct InternetArchiveCatalog: OnlineCatalog {
             guard let copies = groups[key],
                   let best = copies.min(by: { ($0.rank ?? .max) < ($1.rank ?? .max) }) else { return nil }
             func first(_ field: (ItemFile) -> FlexibleString?) -> String? {
-                field(best)?.text ?? copies.lazy.compactMap { field($0)?.text }.first
+                field(best)?.text ?? copies.compactMap { field($0)?.text }.first
             }
             let sourceID = "\(release.id)/\(best.name)"
             return OnlineTrack(
