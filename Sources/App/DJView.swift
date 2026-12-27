@@ -18,11 +18,13 @@ struct DJView: View {
                 regularLayout
             } else if LandscapeConsole.fits(proxy.size) {
                 LandscapeConsole(deckA: app.deckA, deckB: app.deckB, mixer: app.mixer,
+                                 coach: app.coach,
                                  size: proxy.size,
                                  onBrowse: { browsingDeck = $0 },
                                  onListen: { showStreaming = true })
             } else {
-                focusedLayout(compactDeck: proxy.size.width < 600 || proxy.size.height < 700)
+                focusedLayout(compactDeck: proxy.size.width < 600 || proxy.size.height < 700,
+                              compactLayout: CompactDeckLayout(screenHeight: proxy.size.height))
             }
         }
         .background(
@@ -41,6 +43,7 @@ struct DJView: View {
             StreamingView(initialInput: debugStreamingInput)
                 .onAppear { app.pauseAllDecks() }
         }
+        .overlay(alignment: .top) { CoachOverlay(coach: app.coach) }
         .overlay(alignment: .top) {
             if let err = app.engineError {
                 HStack(spacing: 8) {
@@ -76,13 +79,14 @@ struct DJView: View {
         .padding(10)
     }
 
-    private func focusedLayout(compactDeck: Bool) -> some View {
+    private func focusedLayout(compactDeck: Bool, compactLayout: CompactDeckLayout) -> some View {
         VStack(spacing: 8) {
             performanceBar
-            waveStack.frame(height: 88)
+            waveStack.frame(height: compactDeck ? compactLayout.waveformHeight : 88)
             DeckFocusSelector(deckA: app.deckA, deckB: app.deckB, selection: $focusedDeckID)
             ScrollView(.vertical, showsIndicators: false) {
-                DeckView(deck: focusedDeck, syncWith: oppositeDeck, compact: compactDeck) {
+                DeckView(deck: focusedDeck, syncWith: oppositeDeck, compact: compactDeck,
+                         compactLayout: compactLayout) {
                     browsingDeck = focusedDeck
                 }
                 .id(focusedDeck.id)
@@ -104,6 +108,7 @@ struct DJView: View {
                 .foregroundStyle(.white)
             TechLabel(text: "PERFORMANCE", color: .white.opacity(0.5))
             Spacer(minLength: 8)
+            CoachButton(coach: app.coach)
             Button {
                 showStreaming = true
             } label: {

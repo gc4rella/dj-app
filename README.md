@@ -12,6 +12,7 @@ DJApp is a native SwiftUI two-deck DJ mixer for iPhone, iPad, and macOS. It has 
 - BPM detection and tempo/phase sync
 - Forward and reverse audible scratching from the platter
 - Four procedurally generated, royalty-free demo loops loaded on first launch
+- Mixing coach: after each transition, one card with what went well, one thing to fix, and a button to try again
 - Local audio import with persisted library entries
 - Adaptive layouts for compact and wide screens; turn a phone sideways for both decks and the mixer on one screen
 - Separate YouTube video and playlist player for listening and discovery
@@ -70,6 +71,7 @@ Sources/
   App/        App lifecycle and root composition
   Audio/      Audio graph, decks, DSP, loading, beat analysis, demo generation
   State/      Observable view models and track-library models
+  Coach/      Transition recording, scoring, and the feedback card
   Streaming/  YouTube media parsing and embedded player bridge
   UI/         SwiftUI mixer controls, decks, waveforms, and streaming screen
   Resources/  Asset catalog and bundled demo loops

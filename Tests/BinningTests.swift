@@ -17,14 +17,18 @@ final class BinningTests: XCTestCase {
 
     func testBandsFollowTheSound() {
         // One second each of bass, voice-range and cymbal-range tone.
-        let samples = [60.0, 900, 9_000].flatMap { hz in
-            (0..<44_100).map { Float(0.5 * sin(2 * .pi * hz * Double($0) / 44_100)) }
+        var samples: [Float] = []
+        for hz in [60.0, 900.0, 9_000.0] {
+            let step: Double = 2 * Double.pi * hz / 44_100
+            for i in 0..<44_100 { samples.append(Float(0.5 * sin(step * Double(i)))) }
         }
         let bands = samples.withUnsafeBufferPointer {
             dominantBands($0.baseAddress!, frameCount: samples.count, framesPerBin: 441, sampleRate: 44_100)
         }
         XCTAssertEqual(bands.count, 300)
-        XCTAssertEqual([bands[50], bands[150], bands[250]], [.low, .mid, .high])
+        XCTAssertEqual(bands[50], .low)
+        XCTAssertEqual(bands[150], .mid)
+        XCTAssertEqual(bands[250], .high)
     }
 
     func testOverviewKeepsPeaksAndShortTracks() {
