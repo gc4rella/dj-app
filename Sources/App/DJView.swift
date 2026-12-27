@@ -18,6 +18,7 @@ struct DJView: View {
                 regularLayout
             } else if LandscapeConsole.fits(proxy.size) {
                 LandscapeConsole(deckA: app.deckA, deckB: app.deckB, mixer: app.mixer,
+                                 coach: app.coach,
                                  size: proxy.size,
                                  onBrowse: { browsingDeck = $0 },
                                  onListen: { showStreaming = true })
@@ -41,6 +42,7 @@ struct DJView: View {
             StreamingView(initialInput: debugStreamingInput)
                 .onAppear { app.pauseAllDecks() }
         }
+        .overlay(alignment: .top) { CoachOverlay(coach: app.coach) }
         .overlay(alignment: .top) {
             if let err = app.engineError {
                 HStack(spacing: 8) {
@@ -104,6 +106,7 @@ struct DJView: View {
                 .foregroundStyle(.white)
             TechLabel(text: "PERFORMANCE", color: .white.opacity(0.5))
             Spacer(minLength: 8)
+            CoachButton(coach: app.coach)
             Button {
                 showStreaming = true
             } label: {
