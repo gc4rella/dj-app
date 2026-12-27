@@ -205,31 +205,54 @@ final class DeckViewModel: ObservableObject, Identifiable {
         deck.setRate(active ? base * (1 + 0.02 * direction) : base)
     }
 
-    /// One-tap SYNC: match tempo to the other deck's effective BPM (clamped to
-    /// fader range), then align beat phase when both decks are playing.
-    func sync(to other: DeckViewModel) {
-        guard let mine = baseBPM, let target = other.effectiveBPM, mine > 0 else { return }
-        tempoPercent = min(max((target / mine - 1) * 100, -8), 8)
-        phaseAlign(to: other)
+    /// How this deck would match another: the tempo fader position, and how many of
+    /// each deck's grid beats make up the shared pulse (2 when one plays at half time).
+    private struct SyncPlan {
+        var tempoPercent: Double
+        var myPulsesPerBeat: Double
+        var otherPulsesPerBeat: Double
     }
 
-    /// Shift the playhead by the wrapped beat-phase difference (≤ half a beat,
-    /// nearest direction) so both decks' beats land together. Requires both
-    /// grids and both decks audibly playing — aligning a paused deck is
-    /// meaningless because its phase is fixed by when play is pressed.
-    private func phaseAlign(to other: DeckViewModel) {
+    /// Considers the same tempo plus half and double time, so 87 and 174 BPM match.
+    /// Nil when a BPM is unknown or even the closest match is outside the tempo range.
+    private func syncPlan(to other: DeckViewModel) -> SyncPlan? {
+        guard let mine = baseBPM, let target = other.effectiveBPM, mine > 0 else { return nil }
+        func percent(_ bpm: Double) -> Double { (bpm / mine - 1) * 100 }
+        return [
+            SyncPlan(tempoPercent: percent(target), myPulsesPerBeat: 1, otherPulsesPerBeat: 1),
+            SyncPlan(tempoPercent: percent(target / 2), myPulsesPerBeat: 2, otherPulsesPerBeat: 1),
+            SyncPlan(tempoPercent: percent(target * 2), myPulsesPerBeat: 1, otherPulsesPerBeat: 2)
+        ]
+        .filter { abs($0.tempoPercent) <= 8 }
+        .min { abs($0.tempoPercent) < abs($1.tempoPercent) }
+    }
+
+    /// One-tap SYNC: match tempo to the other deck, then align beat phase when both
+    /// decks are playing. Does nothing when the tempos are too far apart to match.
+    func sync(to other: DeckViewModel) {
+        guard let plan = syncPlan(to: other) else { return }
+        tempoPercent = plan.tempoPercent
+        phaseAlign(to: other, plan: plan)
+    }
+
+    /// Shift the playhead by the wrapped phase difference (≤ half a pulse, nearest
+    /// direction) so both decks' beats land together. Requires both grids and both
+    /// decks audibly playing — aligning a paused deck is meaningless because its
+    /// phase is fixed by when play is pressed.
+    private func phaseAlign(to other: DeckViewModel, plan: SyncPlan) {
         guard isPlaying, other.isPlaying,
               let grid = beatgrid, let otherGrid = other.beatgrid else { return }
-        var deltaBeats = otherGrid.beatPhase(at: other.playheadSeconds)
-                       - grid.beatPhase(at: playheadSeconds)
-        if deltaBeats > 0.5 { deltaBeats -= 1 } else if deltaBeats < -0.5 { deltaBeats += 1 }
+        let target = otherGrid.beatPhase(at: other.playheadSeconds) * plan.otherPulsesPerBeat
+        let current = grid.beatPhase(at: playheadSeconds) * plan.myPulsesPerBeat
+        let difference = target - current
+        let deltaBeats = (difference - difference.rounded()) / plan.myPulsesPerBeat
         // Not `seek`: a small phase shift near the end of a beat loop must wrap, not release it.
         movePlayhead(toSeconds: playheadSeconds + deltaBeats * grid.secondsPerBeat)
     }
 
-    /// SYNC is meaningful only when both decks know their BPM.
+    /// SYNC is offered only when both BPMs are known and close enough to match.
     func canSync(to other: DeckViewModel) -> Bool {
-        loadState == .loaded && baseBPM != nil && other.effectiveBPM != nil
+        loadState == .loaded && syncPlan(to: other) != nil
     }
 
     /// Scrub to an absolute position (waveform drag). Updates published position
