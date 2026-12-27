@@ -6,8 +6,9 @@ final class AudioGraphTests: XCTestCase {
     private let format = AVAudioFormat(standardFormatWithSampleRate: EngineFormat.sampleRate, channels: 2)!
 
     private func offlineGraph() throws -> AudioGraph {
-        let graph = AudioGraph()
-        try graph.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+        let engine = AVAudioEngine()
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+        let graph = AudioGraph(engine: engine)
         for deck in [graph.deckA, graph.deckB] {
             let frames = 4 * 44_100
             let buffer = TrackBuffer(channelCount: 2, frameCount: frames, sampleRate: EngineFormat.sampleRate)
