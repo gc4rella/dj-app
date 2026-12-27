@@ -93,10 +93,10 @@ index 0000000..75316fa
 +}
 diff --git a/Sources/Online/InternetArchiveCatalog.swift b/Sources/Online/InternetArchiveCatalog.swift
 new file mode 100644
-index 0000000..3ba8635
+index 0000000..5febea9
 --- /dev/null
 +++ b/Sources/Online/InternetArchiveCatalog.swift
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,239 @@
 +import Foundation
 +
 +/// Openly licensed netlabel releases on the Internet Archive. The read API needs no
@@ -133,11 +133,14 @@ index 0000000..3ba8635
 +        let (file, response) = try await session.download(for: Self.request(track.downloadURL))
 +        do {
 +            try Self.check(response)
++            let named = file.deletingLastPathComponent()
++                .appendingPathComponent("\(UUID().uuidString).\(track.downloadURL.pathExtension)")
++            try FileManager.default.moveItem(at: file, to: named)
++            return named
 +        } catch {
 +            try? FileManager.default.removeItem(at: file)
 +            throw error
 +        }
-+        return file
 +    }
 +
 +    // MARK: - Requests
@@ -335,10 +338,11 @@ index 0000000..3ba8635
 +}
 diff --git a/Sources/Online/OnlineCatalog.swift b/Sources/Online/OnlineCatalog.swift
 new file mode 100644
-index 0000000..6559c0b
+index 0000000..845fd00
 --- /dev/null
 +++ b/Sources/Online/OnlineCatalog.swift
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,74 @@
++import AVFAudio
 +import Foundation
 +
 +/// An album or EP found in an online catalogue.
@@ -363,13 +367,25 @@ index 0000000..6559c0b
 +    /// Decks hold whole tracks as decoded PCM (about 21 MB a minute), so hour-long
 +    /// mixes would exhaust a phone's memory.
 +    static let maxDurationSeconds: Double = 15 * 60
-+    /// Stand-in limit for files whose length the catalogue doesn't know.
++    /// First filter for files whose length the catalogue doesn't know. A low-bitrate file
++    /// can still be too long, so the real length is checked after the download.
 +    static let maxBytesWhenLengthUnknown: Int64 = 40_000_000
 +
 +    var fitsOnDeck: Bool {
 +        if let durationSeconds { return durationSeconds <= Self.maxDurationSeconds }
 +        if let byteCount { return byteCount <= Self.maxBytesWhenLengthUnknown }
 +        return false
++    }
++
++    /// Throws unless the downloaded `file` is audio short enough for a deck. Opens the
++    /// file without decoding it into memory.
++    static func checkFitsOnDeck(_ file: URL) throws {
++        guard let audio = try? AVAudioFile(forReading: file), audio.length > 0 else {
++            throw TrackLoadError.decodeFailed
++        }
++        if Double(audio.length) / audio.processingFormat.sampleRate > maxDurationSeconds {
++            throw OnlineCatalogError.tooLong
++        }
 +    }
 +}
 +
@@ -383,27 +399,29 @@ index 0000000..6559c0b
 +protocol OnlineCatalog: Sendable {
 +    func search(_ query: String, commercialUseOnly: Bool, page: Int) async throws -> OnlineSearchPage
 +    func tracks(in release: OnlineRelease) async throws -> [OnlineTrack]
-+    /// Downloads to a temporary file, which the caller must move or delete.
++    /// Downloads to a temporary file with the track's extension, which the caller must
++    /// move or delete.
 +    func download(_ track: OnlineTrack) async throws -> URL
 +}
 +
 +enum OnlineCatalogError: Error, LocalizedError, Equatable {
-+    case busy, unavailable, badResponse(Int)
++    case busy, unavailable, tooLong, badResponse(Int)
 +
 +    var errorDescription: String? {
 +        switch self {
 +        case .busy: "The catalogue is busy. Wait a moment and try again."
 +        case .unavailable: "This release isn't available any more."
++        case .tooLong: "This track is too long for a deck. The limit is 15 minutes."
 +        case let .badResponse(status): "The catalogue returned an error (\(status))."
 +        }
 +    }
 +}
 diff --git a/Sources/Online/OnlineLibraryViewModel.swift b/Sources/Online/OnlineLibraryViewModel.swift
 new file mode 100644
-index 0000000..e4051d6
+index 0000000..17c83ec
 --- /dev/null
 +++ b/Sources/Online/OnlineLibraryViewModel.swift
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,118 @@
 +import SwiftUI
 +
 +@MainActor
@@ -424,6 +442,9 @@ index 0000000..e4051d6
 +    private let catalog: any OnlineCatalog
 +    private let library: LibraryViewModel
 +    private var page = 1
++    /// What the listed releases were searched with. "Show more" continues this search even
++    /// if the field has been edited since.
++    private var submitted = (query: "", commercialUseOnly: false)
 +    /// Bumped per search; results of a superseded search are dropped.
 +    private var searchGeneration = 0
 +    private var openReleaseID: String?
@@ -434,6 +455,7 @@ index 0000000..e4051d6
 +    }
 +
 +    func search() async {
++        submitted = (query, commercialUseOnly)
 +        releases = []
 +        hasMore = false
 +        await loadPage(1)
@@ -447,6 +469,7 @@ index 0000000..e4051d6
 +    private func loadPage(_ number: Int) async {
 +        searchGeneration += 1
 +        let generation = searchGeneration
++        let (query, commercialUseOnly) = submitted
 +        searchPhase = .loading
 +        do {
 +            var number = number
@@ -499,9 +522,12 @@ index 0000000..e4051d6
 +        defer { downloadingID = nil }
 +        do {
 +            let file = try await catalog.download(track)
-+            guard !Task.isCancelled else {
++            do {
++                try await Task.detached { try OnlineTrack.checkFitsOnDeck(file) }.value
++                try Task.checkCancellation()
++            } catch {
 +                try? FileManager.default.removeItem(at: file)
-+                return nil
++                throw error
 +            }
 +            return try library.addDownload(track, from: file)
 +        } catch {
@@ -1107,10 +1133,11 @@ index 0000000..5cc74cc
 +}
 diff --git a/Tests/LibraryViewModelTests.swift b/Tests/LibraryViewModelTests.swift
 new file mode 100644
-index 0000000..cbfae2b
+index 0000000..17e09ae
 --- /dev/null
 +++ b/Tests/LibraryViewModelTests.swift
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,168 @@
++import AVFAudio
 +import XCTest
 +@testable import DJApp
 +
@@ -1189,7 +1216,9 @@ index 0000000..cbfae2b
 +
 +    func testOnlineSaveDownloadsOnceThenReusesLibraryCopy() async throws {
 +        let library = LibraryViewModel(directory: libraryDir)
-+        let catalog = StubCatalog(file: try makeFile("tmp/stub", "audio"))
++        let file = root.appendingPathComponent("stub.wav")
++        try DemoLoopGenerator.writeFourOnFloor(to: file, bpm: 120, bars: 1)
++        let catalog = StubCatalog(file: file)
 +        let online = OnlineLibraryViewModel(library: library, catalog: catalog)
 +
 +        let first = await online.save(track)
@@ -1199,6 +1228,44 @@ index 0000000..cbfae2b
 +        let second = await online.save(track)
 +        XCTAssertEqual(second, first)
 +        XCTAssertNil(online.downloadError)
++    }
++
++    func testDownloadLongerThanTheCatalogueSaidIsRejected() async throws {
++        // 16 minutes at a tiny sample rate: small on disk, too long for a deck.
++        let file = root.appendingPathComponent("long.wav")
++        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
++        let frames = AVAudioFrameCount(16 * 60 * 8_000)
++        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
++        buffer.frameLength = frames
++        do { try AVAudioFile(forWriting: file, settings: format.settings).write(from: buffer) }
++
++        let library = LibraryViewModel(directory: libraryDir)
++        let online = OnlineLibraryViewModel(library: library, catalog: StubCatalog(file: file))
++        let ref = await online.save(track)
++        XCTAssertNil(ref)
++        XCTAssertEqual(online.downloadError, OnlineCatalogError.tooLong.localizedDescription)
++        XCTAssertTrue(imported(library).isEmpty)
++        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
++    }
++
++    func testDownloadThatIsNotAudioIsRejected() async throws {
++        let library = LibraryViewModel(directory: libraryDir)
++        let online = OnlineLibraryViewModel(
++            library: library, catalog: StubCatalog(file: try makeFile("page.mp3", "<html></html>")))
++        let ref = await online.save(track)
++        XCTAssertNil(ref)
++        XCTAssertNotNil(online.downloadError)
++        XCTAssertTrue(imported(library).isEmpty)
++    }
++
++    func testShowMoreContinuesTheSubmittedSearch() async {
++        let online = OnlineLibraryViewModel(library: LibraryViewModel(directory: libraryDir),
++                                            catalog: StubCatalog(file: nil))
++        online.query = "dub"
++        await online.search()
++        online.query = "edited but not submitted"
++        await online.loadMore()
++        XCTAssertEqual(online.releases.map(\.title), ["dub", "dub"])
 +    }
 +
 +    func testSearchSkipsPagesEmptiedByLicenceFiltering() async throws {
@@ -1227,7 +1294,7 @@ index 0000000..cbfae2b
 +    func search(_ query: String, commercialUseOnly: Bool, page: Int) async throws -> OnlineSearchPage {
 +        guard page > emptyPages else { return OnlineSearchPage(releases: [], hasMore: true) }
 +        let release = OnlineRelease(
-+            id: "page\(page)", title: "t", artist: nil,
++            id: "page\(page)", title: query, artist: nil,
 +            license: ContentLicense(licenseURL: "https://creativecommons.org/licenses/by/4.0/")!,
 +            pageURL: URL(string: "https://archive.org/details/page\(page)")!)
 +        return OnlineSearchPage(releases: [release], hasMore: true)

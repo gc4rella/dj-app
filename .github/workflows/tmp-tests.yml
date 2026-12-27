@@ -1,0 +1,24 @@
+name: tmp-tests
+on:
+  push:
+    branches: [claude/project-thread-u6xt8k]
+    paths: [.tmpui/**, .github/workflows/tmp-tests.yml]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [pr2, combined]
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: |
+          set -o pipefail
+          cp .tmpui/merged.patch /tmp/
+          if [ ${{ matrix.what }} = combined ]; then git fetch -q origin claude/project-thread-uyjlfs; git checkout -q c4ba5d55fd4f22011aa826a73f75a55d61bc17a5; git apply --index /tmp/merged.patch; fi
+          xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'platform=macOS' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test 2>&1 | grep -E "error:|\.swift.*warning:|failed|Executed|\*\* "
+          xcodebuild -project DJApp.xcodeproj -scheme DJApp -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|\*\* "
