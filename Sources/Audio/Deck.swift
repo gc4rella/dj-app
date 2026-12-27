@@ -1,4 +1,5 @@
 import AVFAudio
+import Accelerate
 import AudioToolbox
 import CoreAudio
 import Darwin
@@ -9,6 +10,45 @@ private struct PlaybackSnapshot {
     var left: UnsafePointer<Float>?
     var right: UnsafePointer<Float>?
     var frameCount: Int
+}
+
+/// What the audio thread remembers between callbacks. Touched only inside the render
+/// callback; a class so the callback can keep it without capturing the deck.
+private final class RenderMemory: @unchecked Sendable {
+    struct State {
+        var snapshot: PlaybackSnapshot?
+        /// Where the next frame would have come from had nothing changed, and how fast.
+        var position = 0.0
+        var velocity = 0.0
+        /// Gain of the last frame: below 1 while a scratch comes to rest or a fade-in is unfinished.
+        var level: Float = 1
+        /// Frames of fade-in still to apply.
+        var fadeIn = 0
+        var wasSounding = false
+        var wasScratching = false
+        var controlEpoch = 0
+    }
+    var state = State()
+}
+
+/// Length of the fades that hide play, pause and seek edges: 5 ms.
+private let declickFrames = Int(EngineFormat.sampleRate * 0.005)
+
+/// Continue the previous audio for a few milliseconds, fading out, on top of whatever is
+/// already in the output. Always finishes within this callback, because a replaced track's
+/// memory may be reclaimed after it.
+private func mixFadeOut(of state: RenderMemory.State, into out0: UnsafeMutablePointer<Float>,
+                        _ out1: UnsafeMutablePointer<Float>, frames: Int) {
+    guard let snap = state.snapshot, let left = snap.left else { return }
+    let right = snap.right ?? left
+    let length = min(frames, declickFrames)
+    var pos = state.position
+    for i in 0..<length {
+        let gain = state.level * (1 - Float(i + 1) / Float(length))
+        out0[i] += gain * interpolatedSample(left, frameCount: snap.frameCount, at: pos)
+        if out1 != out0 { out1[i] += gain * interpolatedSample(right, frameCount: snap.frameCount, at: pos) }
+        pos += state.velocity
+    }
 }
 
 /// Lock-free, allocation-free Bool with acquire/release ordering.
@@ -54,6 +94,9 @@ final class Deck: @unchecked Sendable {
     private let rateValue = AtomicDouble(1)
     private let playing = AtomicFlag(false)
     private let looping = AtomicFlag(false)
+    private let loopRegion = AtomicBits(0)          // packed LoopRegion, 0 = no beat loop
+    private let peak = AtomicDouble(0)              // latest post-EQ peak, written by the meter tap
+    private let rms = AtomicDouble(0)               // latest post-EQ RMS, written by the meter tap
     private let scratching = AtomicFlag(false)
     private let scratchMoved = AtomicFlag(false)
     private let scratchHandoffTarget = AtomicDouble(0)
@@ -70,13 +113,20 @@ final class Deck: @unchecked Sendable {
     private var retired: [(bits: UInt, epoch: Int)] = []
 
     init() {
-        let eqUnit = AVAudioUnitEQ(numberOfBands: 3)
+        let eqUnit = AVAudioUnitEQ(numberOfBands: 5)
         eqUnit.bands[0].filterType = .lowShelf
         eqUnit.bands[0].frequency = 120;  eqUnit.bands[0].bypass = false
         eqUnit.bands[1].filterType = .parametric
         eqUnit.bands[1].frequency = 1_000; eqUnit.bands[1].bandwidth = 1.0; eqUnit.bands[1].bypass = false
         eqUnit.bands[2].filterType = .highShelf
         eqUnit.bands[2].frequency = 5_000; eqUnit.bands[2].bypass = false
+        // Bands 3 and 4 are the two halves of the FILTER knob, bypassed at its center.
+        eqUnit.bands[3].filterType = .resonantLowPass
+        eqUnit.bands[3].frequency = Float(FilterSetting.lowPassRange.upperBound)
+        eqUnit.bands[3].bandwidth = 1.4; eqUnit.bands[3].bypass = true
+        eqUnit.bands[4].filterType = .resonantHighPass
+        eqUnit.bands[4].frequency = Float(FilterSetting.highPassRange.lowerBound)
+        eqUnit.bands[4].bandwidth = 1.4; eqUnit.bands[4].bypass = true
         self.eq = eqUnit
         self.gain = AVAudioMixerNode()
 
@@ -91,6 +141,7 @@ final class Deck: @unchecked Sendable {
         let rateValue = self.rateValue
         let playing = self.playing
         let looping = self.looping
+        let loopRegion = self.loopRegion
         let scratching = self.scratching
         let scratchMoved = self.scratchMoved
         let scratchHandoffTarget = self.scratchHandoffTarget
@@ -98,6 +149,7 @@ final class Deck: @unchecked Sendable {
         let controlEpoch = self.controlEpoch
         let renderEpoch = self.renderEpoch
         let snapshotBits = self.snapshotBits
+        let memory = RenderMemory()
 
         self.sourceNode = AVAudioSourceNode(format: format) { _, _, frames, abl in
             let ablPtr = UnsafeMutableAudioBufferListPointer(abl)
@@ -106,65 +158,86 @@ final class Deck: @unchecked Sendable {
             // Advance render epoch (audio thread is the sole writer) — used for safe reclamation.
             renderEpoch.store(renderEpoch.load() &+ 1)
 
+            var state = memory.state
+            defer { memory.state = state }
+            for b in ablPtr { memset(b.mData, 0, Int(b.mDataByteSize)) }
+            guard n > 0, let data0 = ablPtr[0].mData else { return noErr }
+            let out0 = data0.assumingMemoryBound(to: Float.self)
+            let out1 = ablPtr.count > 1 ? ablPtr[1].mData!.assumingMemoryBound(to: Float.self) : out0
+
             let controlEpochAtStart = controlEpoch.load()
             let isPlaying = playing.load()
             let isScratching = scratching.load()
-            let sBits = snapshotBits.load()
-            guard controlEpochAtStart % 2 == 0,
-                  (isPlaying || isScratching), sBits != 0,
-                  let snapPtr = UnsafePointer<PlaybackSnapshot>(bitPattern: sBits) else {
-                for b in ablPtr { memset(b.mData, 0, Int(b.mDataByteSize)) }
+            // POD copy: tear-free (single atomic pointer publication).
+            let snap = UnsafePointer<PlaybackSnapshot>(bitPattern: snapshotBits.load())?.pointee
+            guard controlEpochAtStart % 2 == 0, isPlaying || isScratching,
+                  let snap, snap.frameCount > 0, let left = snap.left else {
+                if state.wasSounding { mixFadeOut(of: state, into: out0, out1, frames: n) }
+                state.wasSounding = false
+                state.wasScratching = false
                 return noErr
             }
-            let snap = snapPtr.pointee          // POD copy: tear-free (single atomic pointer publication)
             let count = snap.frameCount
-            guard count > 0, let left = snap.left else {
-                for b in ablPtr { memset(b.mData, 0, Int(b.mDataByteSize)) }
-                return noErr
-            }
             let right = snap.right ?? left
             let rate = rateValue.load()
             let shouldLoop = looping.load()
+            let region = LoopRegion(bits: loopRegion.load())
             var pos = playhead.load()
 
-            let out0 = ablPtr[0].mData!.assumingMemoryBound(to: Float.self)
-            let out1 = ablPtr.count > 1 ? ablPtr[1].mData!.assumingMemoryBound(to: Float.self) : out0
+            // The main thread moved the playhead: fade the old spot out under the new one.
+            let jumped = state.wasSounding && state.controlEpoch != controlEpochAtStart
+            let previous = state
+            if jumped || !state.wasSounding { state.fadeIn = declickFrames }
+            if isScratching, !state.wasScratching {
+                // The record keeps its speed until the hand takes over.
+                state.velocity = state.wasSounding ? state.velocity : 0
+            }
+            var velocity = state.velocity
+            var level: Float = 1
 
             for i in 0..<n {
-                let renderRate: Double
                 if isScratching {
-                    let target = min(max(0, scratchHandoffTarget.load()),
-                                     Double(count - 1))
-                    renderRate = scratchPlaybackRate(distanceFrames: target - pos)
-                    if renderRate == 0 {
-                        out0[i] = 0; out1[i] = 0
-                        continue
-                    }
+                    let target = min(max(0, scratchHandoffTarget.load()), Double(count - 1))
+                    velocity = scratchVelocity(velocity, distanceFrames: target - pos)
+                    // A record held still is silent, and it gets quiet as it slows down.
+                    level = min(1, Float(abs(velocity)) * 8)
                 } else {
-                    renderRate = rate
+                    velocity = rate
+                    if let region { pos = region.wrap(pos) }
                 }
                 if shouldLoop, pos >= Double(count) {
                     pos.formTruncatingRemainder(dividingBy: Double(count))
+                }
+                var gain = level
+                if state.fadeIn > 0 {
+                    gain *= 1 - Float(state.fadeIn) / Float(declickFrames)
+                    state.fadeIn -= 1
                 }
                 if pos > Double(count - 1) {
                     if shouldLoop {
                         let i0 = count - 1
                         let fraction = Float(pos - Double(i0))
-                        out0[i] = left[i0] + (left[0] - left[i0]) * fraction
-                        out1[i] = right[i0] + (right[0] - right[i0]) * fraction
-                    } else {
-                        out0[i] = 0; out1[i] = 0
+                        out0[i] = gain * (left[i0] + (left[0] - left[i0]) * fraction)
+                        out1[i] = gain * (right[i0] + (right[0] - right[i0]) * fraction)
                     }
-                    pos += renderRate
+                    pos += velocity
                     continue
                 }
-                out0[i] = interpolatedSample(left, frameCount: count, at: pos)
-                out1[i] = interpolatedSample(right, frameCount: count, at: pos)
-                pos += renderRate
+                out0[i] = gain * interpolatedSample(left, frameCount: count, at: pos)
+                out1[i] = gain * interpolatedSample(right, frameCount: count, at: pos)
+                pos += velocity
                 if isScratching {
                     pos = min(max(0, pos), Double(count - 1))
                 }
             }
+            if jumped { mixFadeOut(of: previous, into: out0, out1, frames: n) }
+            state.snapshot = snap
+            state.position = pos
+            state.velocity = velocity
+            state.level = level * (1 - Float(state.fadeIn) / Float(declickFrames))
+            state.wasSounding = true
+            state.wasScratching = isScratching
+            state.controlEpoch = controlEpochAtStart
             if controlEpoch.load() == controlEpochAtStart {
                 playhead.store(pos)
                 if !isScratching, scratching.load() {
@@ -176,7 +249,8 @@ final class Deck: @unchecked Sendable {
                 }
                 if controlEpoch.load() != controlEpochAtStart {
                     playhead.store(controlledPlayhead.load())
-                } else if !isScratching, !shouldLoop, pos > Double(count - 1) {
+                } else if !isScratching, !shouldLoop, region == nil,
+                          pos > Double(count - 1) {
                     playing.store(false)
                 }
             }
@@ -207,6 +281,7 @@ final class Deck: @unchecked Sendable {
 
         playing.store(false)
         scratching.store(false)
+        loopRegion.store(0)
         controlledPlayhead.store(0)
         playhead.store(0)
         scratchMoved.store(false)
@@ -244,6 +319,18 @@ final class Deck: @unchecked Sendable {
         endControlUpdate()
     }
     func setLooping(_ enabled: Bool) { looping.store(enabled) }
+
+    /// Repeat the given span until cleared with nil. The playhead is caught when it
+    /// reaches the end, so a loop can be armed slightly ahead of its first beat.
+    /// Published as one atomic word: the render thread never sees half an update,
+    /// and engaging or resizing a loop doesn't disturb the buffer being rendered.
+    func setLoop(seconds span: Range<Double>?) {
+        guard let span else { loopRegion.store(0); return }
+        let lastFrame = max(0, frameCount.load() - 1)
+        let start = min(max(0, Int((span.lowerBound * EngineFormat.sampleRate).rounded())), lastFrame)
+        let end = min(max(0, Int((span.upperBound * EngineFormat.sampleRate).rounded())), lastFrame)
+        loopRegion.store(LoopRegion(start: start, end: end)?.bits ?? 0)
+    }
 
     func beginScratch() {
         let start = playhead.load()
@@ -301,6 +388,42 @@ final class Deck: @unchecked Sendable {
         eq.bands[0].gain = low; eq.bands[1].gain = mid; eq.bands[2].gain = high
     }
     func setGain(_ g: Float) { gain.outputVolume = g }
+
+    /// One-knob filter: -1 closes the low-pass, +1 closes the high-pass, 0 is off.
+    func setFilter(_ position: Double) {
+        let setting = FilterSetting(position: position)
+        if let hz = setting.lowPassHz { eq.bands[3].frequency = Float(hz) }
+        if let hz = setting.highPassHz { eq.bands[4].frequency = Float(hz) }
+        eq.bands[3].bypass = setting.lowPassHz == nil
+        eq.bands[4].bypass = setting.highPassHz == nil
+    }
+
+    /// Measure the level after EQ and filter. Call once the EQ is attached and connected.
+    func installMeter() {
+        let peak = self.peak
+        let rms = self.rms
+        eq.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            guard let channels = buffer.floatChannelData else { return }
+            var highest: Float = 0
+            var power: Float = 0
+            for c in 0..<Int(buffer.format.channelCount) {
+                var channelPeak: Float = 0
+                vDSP_maxmgv(channels[c], 1, &channelPeak, vDSP_Length(buffer.frameLength))
+                highest = max(highest, channelPeak)
+                var channelPower: Float = 0
+                vDSP_measqv(channels[c], 1, &channelPower, vDSP_Length(buffer.frameLength))
+                power += channelPower / Float(buffer.format.channelCount)
+            }
+            peak.store(Double(highest))
+            rms.store(Double(power).squareRoot())
+        }
+    }
+
+    /// Latest linear peak after EQ and filter, before the volume fader.
+    var peakLevel: Double { peak.load() }
+
+    /// Latest linear RMS after EQ and filter, before the volume fader.
+    var rmsLevel: Double { rms.load() }
 
     /// Odd epochs mark a main-thread control transaction; the render thread never
     /// publishes a playhead calculated across one of these transactions.

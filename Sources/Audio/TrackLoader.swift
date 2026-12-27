@@ -90,9 +90,14 @@ enum TrackLoader {
             // Bins from mono mix.
             let mono = track.monoMix()
             let fpb = framesPerBin(binsPerSecond: binsPerSecond, sampleRate: EngineFormat.sampleRate)
-            let bins = mono.withUnsafeBufferPointer {
+            var bins = mono.withUnsafeBufferPointer {
                 computeWaveformBins($0.baseAddress!, frameCount: frames, framesPerBin: fpb)
             }
+            let bands = mono.withUnsafeBufferPointer {
+                dominantBands($0.baseAddress!, frameCount: frames, framesPerBin: fpb,
+                              sampleRate: EngineFormat.sampleRate)
+            }
+            for i in bins.indices { bins[i].band = bands[i] }
 
             let name = url.deletingPathExtension().lastPathComponent
             return LoadedTrack(buffer: track, bins: bins,

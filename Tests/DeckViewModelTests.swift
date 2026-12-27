@@ -17,11 +17,22 @@ final class DeckViewModelTests: XCTestCase {
         XCTAssertEqual(a.effectiveBPM!, 128, accuracy: 0.01)
     }
 
-    func testSyncClampsToTempoRange() {
-        let slow = makeDeck(bpm: 100)
-        let fast = makeDeck(bpm: 200) // needs +100%, fader max is +8%
+    func testSyncMatchesHalfAndDoubleTime() {
+        let slow = makeDeck(bpm: 86)
+        let fast = makeDeck(bpm: 174)
         slow.sync(to: fast)
-        XCTAssertEqual(slow.tempoPercent, 8, accuracy: 0.001)
+        XCTAssertEqual(slow.effectiveBPM!, 87, accuracy: 0.01)
+        fast.sync(to: slow)
+        XCTAssertEqual(fast.effectiveBPM!, 174, accuracy: 0.01)
+    }
+
+    func testSyncRefusesTemposTooFarApart() {
+        let slow = makeDeck(bpm: 100)
+        let fast = makeDeck(bpm: 140)
+        slow.tempoPercent = 1
+        XCTAssertFalse(slow.canSync(to: fast))
+        slow.sync(to: fast)
+        XCTAssertEqual(slow.tempoPercent, 1, accuracy: 0.001)
     }
 
     func testSyncFollowsOtherDecksTempoFader() {
@@ -109,6 +120,35 @@ final class DeckViewModelTests: XCTestCase {
         a.sync(to: b)   // paused: tempo matches, playhead must not jump
         XCTAssertEqual(a.effectiveBPM!, b.effectiveBPM!, accuracy: 0.01)
         XCTAssertEqual(a.playheadSeconds, 3.0, accuracy: 0.001)
+    }
+
+    func testBarStartIsRememberedForTheTrack() async throws {
+        let suite = "bar-start-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = try writeLoop(bpm: 120)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let track = TrackRef(id: "loop", title: "Loop", url: url, isBundled: false)
+
+        func loadedDeck() async throws -> DeckViewModel {
+            let vm = DeckViewModel(id: "T", deck: Deck(), defaults: defaults)
+            vm.load(track: track)
+            let deadline = Date().addingTimeInterval(15)
+            while !vm.beatgridDetected, Date() < deadline {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return vm
+        }
+
+        let first = try await loadedDeck()
+        XCTAssertFalse(first.barStartConfirmed)
+        let original = try XCTUnwrap(first.beatgrid)
+        first.seek(toSeconds: original.firstBeatOffset + 2 * original.secondsPerBeat)
+        first.setBarStart()
+        let second = try await loadedDeck()
+        XCTAssertTrue(second.barStartConfirmed)
+        XCTAssertEqual(second.beatgrid!.firstBeatOffset,
+                       original.firstBeatOffset + 2 * original.secondsPerBeat, accuracy: 0.001)
     }
 
     func testRapidSecondLoadWinsOverFirst() async throws {

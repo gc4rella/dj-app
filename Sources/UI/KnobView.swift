@@ -10,6 +10,7 @@ struct KnobView: View {
     var defaultValue: Double = 0
     var accent: Color = DJ.accentA
     var size: CGFloat = 44
+    var spacing: CGFloat = 4
 
     @State private var lastDragY: CGFloat?
 
@@ -17,7 +18,7 @@ struct KnobView: View {
     private var angle: Angle { .degrees(-135 + 270 * fraction) }
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: spacing) {
             ZStack {
                 // 270° track arc, open at the bottom.
                 Circle().trim(from: 0, to: 0.75)
@@ -43,20 +44,23 @@ struct KnobView: View {
                     .rotationEffect(angle)
             }
             .frame(width: size, height: size)
-            .gesture(DragGesture()
-                .onChanged { g in
-                    let delta = -(g.translation.height - (lastDragY ?? g.translation.height))
-                    lastDragY = g.translation.height
-                    let span = range.upperBound - range.lowerBound
-                    let old = value
-                    value = min(max(value + Double(delta) / 150 * span, range.lowerBound), range.upperBound)
-                    // Click when the pointer sweeps through the default position.
-                    if old != value, (old - defaultValue) * (value - defaultValue) <= 0 { Haptics.detent() }
-                }
-                .onEnded { _ in lastDragY = nil })
-            .onTapGesture(count: 2) { value = defaultValue; Haptics.detent() }
             TechLabel(text: label)
         }
+        // The label is part of the touch target, so small knobs stay easy to grab.
+        .frame(minWidth: 44)
+        .contentShape(Rectangle())
+        .gesture(DragGesture()
+            .onChanged { g in
+                let delta = -(g.translation.height - (lastDragY ?? g.translation.height))
+                lastDragY = g.translation.height
+                let span = range.upperBound - range.lowerBound
+                let old = value
+                value = min(max(value + Double(delta) / 150 * span, range.lowerBound), range.upperBound)
+                // Click when the pointer sweeps through the default position.
+                if old != value, (old - defaultValue) * (value - defaultValue) <= 0 { Haptics.detent() }
+            }
+            .onEnded { _ in lastDragY = nil })
+        .onTapGesture(count: 2) { value = defaultValue; Haptics.detent() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityValue(String(format: "%.1f", value))

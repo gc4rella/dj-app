@@ -7,6 +7,9 @@ struct Beatgrid: Equatable, Sendable {
     var bpm: Double
     /// Seconds from the start of the track to beat 0.
     var firstBeatOffset: Double
+    /// How strongly the audio repeats at this tempo, in [0, 1]. 0 when not measured,
+    /// such as a tempo read from a filename.
+    var confidence: Double = 0
 
     var secondsPerBeat: Double { 60 / bpm }
 
@@ -20,6 +23,15 @@ struct Beatgrid: Equatable, Sendable {
     /// for positions ahead of beat 0).
     func nearestBeat(to seconds: Double) -> Double {
         firstBeatOffset + ((seconds - firstBeatOffset) / secondsPerBeat).rounded() * secondsPerBeat
+    }
+
+    /// The same beats, with bars counted from the beat nearest `seconds`.
+    func startingBar(near seconds: Double) -> Beatgrid {
+        var grid = self
+        let bar = 4 * secondsPerBeat
+        let intoBar = nearestBeat(to: seconds).truncatingRemainder(dividingBy: bar)
+        grid.firstBeatOffset = intoBar < 0 ? intoBar + bar : intoBar
+        return grid
     }
 
     /// All beat times inside `range`, flagged as downbeat every 4th beat.
@@ -41,100 +53,143 @@ struct Beatgrid: Equatable, Sendable {
 
 /// Offline BPM + beat-phase detection from decoded PCM.
 ///
-/// Method: per-hop energy → half-wave-rectified flux (onset envelope) →
-/// autocorrelation over the 70–180 BPM lag range for a coarse tempo →
-/// fine comb-filter scan for sub-BPM precision and the beat offset.
-/// Tuned for the steady-tempo dance/pop material DJs mix; returns nil when
-/// no clear periodicity exists (speech, ambient) so callers can fall back.
+/// Method: per-hop energy → rectified flux (onset envelope) → autocorrelation.
+/// Each tempo is scored by how well the envelope repeats after 1, 2, 4 and 8 of its
+/// beats, weighted gently toward common DJ tempos, which separates the real beat from
+/// its half, double and syncopated relatives. A comb scan over progressively longer
+/// stretches of the track then pins the BPM tightly enough to hold over a full song.
+/// Tuned for the steady-tempo dance/pop material DJs mix; returns nil when no clear
+/// periodicity exists (speech, ambient) so callers can fall back.
 enum BeatAnalyzer {
     static let bpmRange = 70.0...180.0
+    static let minimumConfidence = 0.1
 
-    /// Analyze up to the first `maxSeconds` of the buffer. Pure and thread-safe
-    /// (TrackBuffer is read-only after decode); call off the main thread.
-    static func analyze(buffer: TrackBuffer, maxSeconds: Double = 60) -> Beatgrid? {
+    private static let hop = 256
+    /// Stretches used to refine the tempo, each allowing a finer BPM step.
+    private static let refinementSeconds = [30.0, 120.0, 480.0]
+
+    /// Pure and thread-safe (TrackBuffer is read-only after decode); call off the main thread.
+    static func analyze(buffer: TrackBuffer) -> Beatgrid? {
         let sr = buffer.sampleRate
-        let frames = min(buffer.frameCount, Int(maxSeconds * sr))
-        guard sr > 0, frames >= Int(4 * sr) else { return nil }   // need ≥ 4 s
-
-        let hop = 256
+        guard sr > 0, buffer.frameCount >= Int(4 * sr) else { return nil }   // need ≥ 4 s
         let hopRate = sr / Double(hop)
-        let hopCount = frames / hop
-        let samples = buffer.channelPointer(0)
+        let longest = Int(refinementSeconds.last! * sr)
+        let envelope = onsetEnvelope(buffer.channelPointer(0), frames: min(buffer.frameCount, longest))
 
-        // Onset envelope: mean-square energy per hop, then rectified difference.
-        var energy = [Float](repeating: 0, count: hopCount)
-        for i in 0..<hopCount {
+        guard let coarse = coarseTempo(Array(envelope.prefix(Int(60 * hopRate))), hopRate: hopRate),
+              coarse.confidence >= minimumConfidence else { return nil }
+
+        var bpm = coarse.bpm
+        var offset = 0
+        var span = 1.0
+        var step = 0.05
+        for seconds in refinementSeconds {
+            let length = Int(seconds * hopRate)
+            // The first, shortest stretch is the busiest one the coarse estimate saw, so a
+            // silent or beatless intro can't throw it off. Longer ones start at the top.
+            let start = seconds == refinementSeconds[0]
+                ? busiestStart(in: envelope, length: length, step: Int(10 * hopRate)) : 0
+            let window = envelope[start...].prefix(length)
+            window.withUnsafeBufferPointer { flux in
+                var bestScore = -Float.infinity
+                let center = bpm
+                for i in 0...Int((2 * span / step).rounded()) {
+                    let candidate = center - span + Double(i) * step
+                    let result = combScore(flux: flux, period: 60 * hopRate / candidate)
+                    if result.score > bestScore {
+                        (bestScore, bpm, offset) = (result.score, candidate, result.offsetHops)
+                    }
+                }
+            }
+            if window.count == envelope.count { break }
+            span = step * 1.5
+            step /= 5
+        }
+        return Beatgrid(bpm: bpm, firstBeatOffset: Double(offset * hop) / sr,
+                        confidence: min(coarse.confidence, 1))
+    }
+
+    /// Where, within the first minute, a stretch of `length` hops holds the most onsets.
+    private static func busiestStart(in envelope: [Float], length: Int, step: Int) -> Int {
+        guard envelope.count > length else { return 0 }
+        let latest = min(envelope.count - length, 3 * step)
+        return stride(from: 0, through: latest, by: step).max {
+            envelope[$0..<($0 + length)].reduce(0, +) < envelope[$1..<($1 + length)].reduce(0, +)
+        } ?? 0
+    }
+
+    /// Rise in energy per hop. The square root keeps a few loud hits from
+    /// outweighing the steady pulse.
+    private static func onsetEnvelope(_ samples: UnsafePointer<Float>, frames: Int) -> [Float] {
+        let count = frames / hop
+        var energy = [Float](repeating: 0, count: count)
+        for i in 0..<count {
             vDSP_measqv(samples + i * hop, 1, &energy[i], vDSP_Length(hop))
         }
-        var flux = [Float](repeating: 0, count: hopCount)
-        for i in 1..<hopCount { flux[i] = max(0, energy[i] - energy[i - 1]) }
+        var flux = [Float](repeating: 0, count: count)
+        for i in 1..<count { flux[i] = max(0, energy[i] - energy[i - 1]).squareRoot() }
+        return flux
+    }
 
-        // Coarse tempo: autocorrelation of the mean-centered envelope.
-        var mean: Float = 0
-        vDSP_meanv(flux, 1, &mean, vDSP_Length(hopCount))
+    private static func coarseTempo(_ flux: [Float], hopRate: Double) -> (bpm: Double, confidence: Double)? {
+        let mean = flux.reduce(0, +) / Float(flux.count)
         guard mean > 0 else { return nil }                        // silence
-        var centered = [Float](repeating: 0, count: hopCount)
-        var negMean = -mean
-        vDSP_vsadd(flux, 1, &negMean, &centered, 1, vDSP_Length(hopCount))
-
-        let minLag = Int((60 / bpmRange.upperBound) * hopRate)
-        let maxLag = Int((60 / bpmRange.lowerBound) * hopRate)
-        guard minLag >= 1, maxLag < hopCount / 2 else { return nil }
-        var bestLag = 0
-        var bestScore = -Float.infinity
+        // Smooth over neighbouring hops so beats that fall between hops still line up.
+        let centered = flux.indices.map { i in
+            0.25 * (flux[max(0, i - 1)] - mean) + 0.5 * (flux[i] - mean)
+                + 0.25 * (flux[min(flux.count - 1, i + 1)] - mean)
+        }
+        // Comparing against half the envelope at most keeps every lag well supported.
+        let slowestBeat = 60 / bpmRange.lowerBound * hopRate
+        let maxLag = min(Int(8 * slowestBeat) + 2, flux.count / 2)
+        guard Double(maxLag) > slowestBeat + 1 else { return nil }
+        var correlation = [Double](repeating: 0, count: maxLag + 1)
         centered.withUnsafeBufferPointer { buf in
             let base = buf.baseAddress!
-            for lag in minLag...maxLag {
-                var s: Float = 0
-                vDSP_dotpr(base, 1, base + lag, 1, &s, vDSP_Length(hopCount - lag))
-                s /= Float(hopCount - lag)
-                if s > bestScore { bestScore = s; bestLag = lag }
+            for lag in 0...maxLag {
+                var sum: Float = 0
+                vDSP_dotpr(base, 1, base + lag, 1, &sum, vDSP_Length(buf.count - lag))
+                correlation[lag] = Double(sum) / Double(buf.count - lag)
             }
         }
-        guard bestLag > 0, bestScore > 0 else { return nil }
-        let coarseBPM = 60 * hopRate / Double(bestLag)
+        guard correlation[0] > 0 else { return nil }
 
-        // Fine scan around the coarse tempo (and its octaves that land in range):
-        // maximize the comb sum of the raw flux; the winning offset is the beat.
-        var candidates = [coarseBPM]
-        for octave in [coarseBPM / 2, coarseBPM * 2] where bpmRange.contains(octave) {
-            candidates.append(octave)
-        }
-        var best: (bpm: Double, offsetHops: Int, score: Float)?
-        for candidate in candidates {
-            var bpm = max(bpmRange.lowerBound, candidate - 2)
-            while bpm <= min(bpmRange.upperBound, candidate + 2) {
-                let period = 60 * hopRate / bpm
-                let (score, offset) = combScore(flux: flux, period: period)
-                if best == nil || score > best!.score {
-                    best = (bpm, offset, score)
-                }
-                bpm += 0.05
+        var best: (bpm: Double, confidence: Double, weighted: Double)?
+        for bpm in stride(from: bpmRange.lowerBound, through: bpmRange.upperBound, by: 0.25) {
+            let beat = 60 / bpm * hopRate
+            var sum = 0.0
+            var weights = 0.0
+            for (beats, weight) in [(1.0, 1.0), (2, 1), (4, 1), (8, 0.5)] {
+                // Tested on the slowest tempo, so every tempo is scored on the same terms.
+                guard beats * slowestBeat < Double(maxLag) else { continue }
+                let lag = Int(beats * beat)
+                let fraction = beats * beat - Double(lag)
+                sum += weight * (correlation[lag] * (1 - fraction) + correlation[lag + 1] * fraction)
+                weights += weight
             }
+            let confidence = sum / weights / correlation[0]
+            let octavesFromTypical = log2(bpm / 125) / 0.7
+            let weighted = confidence * exp(-0.5 * octavesFromTypical * octavesFromTypical)
+            if weighted > best?.weighted ?? 0 { best = (bpm, confidence, weighted) }
         }
-        guard let found = best, found.score > 0 else { return nil }
-        return Beatgrid(bpm: found.bpm,
-                        firstBeatOffset: Double(found.offsetHops) * Double(hop) / sr)
+        return best.map { ($0.bpm, $0.confidence) }
     }
 
     /// Mean flux sampled every `period` hops, maximized over the starting offset.
-    private static func combScore(flux: [Float], period: Double) -> (score: Float, offsetHops: Int) {
+    private static func combScore(flux: UnsafeBufferPointer<Float>,
+                                  period: Double) -> (score: Float, offsetHops: Int) {
         let offsets = max(1, Int(period))
+        // The same number of beats for every offset, so scores are comparable.
+        let beats = max(1, Int(Double(flux.count - offsets) / period))
         var bestScore: Float = -1
         var bestOffset = 0
         for offset in 0..<offsets {
             var sum: Float = 0
-            var count = 0
-            var pos = Double(offset)
-            while true {
-                let i = Int(pos.rounded())
-                guard i < flux.count else { break }
-                sum += flux[i]
-                count += 1
-                pos += period
+            for beat in 0..<beats {
+                let i = Int((Double(offset) + Double(beat) * period).rounded())
+                if i < flux.count { sum += flux[i] }
             }
-            guard count > 0 else { continue }
-            let score = sum / Float(count)
+            let score = sum / Float(beats)
             if score > bestScore { bestScore = score; bestOffset = offset }
         }
         return (bestScore, bestOffset)

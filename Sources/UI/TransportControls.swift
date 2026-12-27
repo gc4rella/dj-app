@@ -34,9 +34,16 @@ struct TransportControls: View {
             .opacity(loaded ? 1 : 0.35)
             .accessibilityLabel(deck.isPlaying ? "Pause deck \(deck.id)" : "Play deck \(deck.id)")
 
-            padButton(label: "LOOP", lit: deck.isLooping, enabled: loaded) {
-                    deck.toggleLoop(); Haptics.tap()
+            // Repeats the whole track; BeatLoopControl handles musical loops.
+            Button {
+                deck.toggleLoop(); Haptics.tap()
+            } label: {
+                padLabel(Image(systemName: "repeat"), lit: deck.isLooping)
             }
+            .buttonStyle(.plain)
+            .disabled(!loaded)
+            .opacity(loaded ? 1 : 0.35)
+            .accessibilityLabel("Repeat track")
             .accessibilityValue(deck.isLooping ? "On" : "Off")
 
             // SYNC: match tempo to the other deck.
@@ -60,7 +67,7 @@ struct TransportControls: View {
                 }
             }
         } label: {
-            padLabel(label: "CUE", lit: false)
+            padLabel(Text("CUE"), lit: false)
         }
         .buttonStyle(.plain)
         .disabled(!loaded)
@@ -86,7 +93,7 @@ struct TransportControls: View {
     private func padButton(label: String, lit: Bool, enabled: Bool,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            padLabel(label: label, lit: lit)
+            padLabel(Text(label), lit: lit)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -94,8 +101,8 @@ struct TransportControls: View {
         .accessibilityLabel(label.capitalized)
     }
 
-    private func padLabel(label: String, lit: Bool) -> some View {
-        Text(label)
+    private func padLabel(_ content: some View, lit: Bool) -> some View {
+        content
             .font(.caption2.weight(.bold))
             .foregroundStyle(lit ? accent : Color(white: 0.8))
             .frame(width: padW, height: 44)

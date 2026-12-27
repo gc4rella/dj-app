@@ -16,6 +16,12 @@ struct DJView: View {
         GeometryReader { proxy in
             if usesWideConsole(for: proxy.size) {
                 regularLayout
+            } else if LandscapeConsole.fits(proxy.size) {
+                LandscapeConsole(deckA: app.deckA, deckB: app.deckB, mixer: app.mixer,
+                                 coach: app.coach,
+                                 size: proxy.size,
+                                 onBrowse: { browsingDeck = $0 },
+                                 onListen: { showStreaming = true })
             } else {
                 focusedLayout(compactDeck: proxy.size.width < 600 || proxy.size.height < 700)
             }
@@ -36,6 +42,7 @@ struct DJView: View {
             StreamingView(initialInput: debugStreamingInput)
                 .onAppear { app.pauseAllDecks() }
         }
+        .overlay(alignment: .top) { CoachOverlay(coach: app.coach) }
         .overlay(alignment: .top) {
             if let err = app.engineError {
                 HStack(spacing: 8) {
@@ -99,6 +106,7 @@ struct DJView: View {
                 .foregroundStyle(.white)
             TechLabel(text: "PERFORMANCE", color: .white.opacity(0.5))
             Spacer(minLength: 8)
+            CoachButton(coach: app.coach)
             Button {
                 showStreaming = true
             } label: {
@@ -210,7 +218,7 @@ private struct DeckFocusSelector: View {
 
 /// Observes one deck directly so waveform position changes actually invalidate
 /// this view. Dragging the waveform seeks under the fixed playhead.
-private struct DeckWaveform: View {
+struct DeckWaveform: View {
     @ObservedObject var deck: DeckViewModel
     var color: Color
     @State private var dragStartSeconds: Double?
@@ -230,7 +238,14 @@ private struct DeckWaveform: View {
                               - Double(gesture.translation.width) * secondsPerPoint)
                 }
                 .onEnded { _ in dragStartSeconds = nil })
+            .contextMenu {
+                Button("Start bars at the playhead", systemImage: "1.square") {
+                    deck.setBarStart(); Haptics.success()
+                }
+                .disabled(deck.beatgrid == nil)
+            }
             .accessibilityLabel("Deck \(deck.id) waveform")
+            .accessibilityAction(named: "Start bars at the playhead") { deck.setBarStart() }
             .accessibilityValue("\(Int(deck.positionSeconds)) seconds")
             .accessibilityAdjustableAction { direction in
                 let delta = direction == .increment ? 5.0 : -5.0

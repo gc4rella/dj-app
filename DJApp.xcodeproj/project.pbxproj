@@ -247,8 +247,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = W34Z2GF9KK;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "DJApp-Info.plist";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Not used in this version.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.dj-app.DJApp";
 				PRODUCT_NAME = DJApp;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -265,8 +268,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = W34Z2GF9KK;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "DJApp-Info.plist";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Not used in this version.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.dj-app.DJApp";
 				PRODUCT_NAME = DJApp;
 				SWIFT_EMIT_LOC_STRINGS = YES;

@@ -4,15 +4,18 @@ DJApp is a native SwiftUI two-deck DJ mixer for iPhone, iPad, and macOS. It has 
 
 ## Features
 
-- Two independent decks with play/pause, cue, loop, tempo, volume, and three-band EQ controls
+- Two independent decks with play/pause, cue, tempo, volume, three-band EQ, and a one-knob low-pass/high-pass filter
+- Beat loops from 1/4 to 32 beats, snapped to the detected beat grid, plus whole-track repeat
+- Per-deck level meters
 - Equal-power crossfader and per-deck gain
-- Waveforms with playhead, cue point, and detected beat-grid markers
+- Waveforms colored by bass, mids and highs, with a full-track overview, playhead, cue point, and detected beat-grid markers
 - BPM detection and tempo/phase sync
 - Forward and reverse audible scratching from the platter
 - Four procedurally generated, royalty-free demo loops loaded on first launch
+- Mixing coach: after each transition, one card with what went well, one thing to fix, and a button to try again
 - Local audio import with persisted library entries
 - Search and download of openly licensed releases from the Internet Archive, straight onto a deck
-- Adaptive layouts for compact and wide screens
+- Adaptive layouts for compact and wide screens; turn a phone sideways for both decks and the mixer on one screen
 - Separate YouTube video and playlist player for listening and discovery
 
 The YouTube player is intentionally separate from the mixer. YouTube audio is not decoded into the decks, so it cannot be scratched, tempo-adjusted, EQed, or crossfaded with local tracks.
@@ -75,6 +78,7 @@ Sources/
   App/        App lifecycle and root composition
   Audio/      Audio graph, decks, DSP, loading, beat analysis, demo generation
   State/      Observable view models and track-library models
+  Coach/      Transition recording, scoring, and the feedback card
   Online/     Openly licensed catalogue search, licences, and downloads
   Streaming/  YouTube media parsing and embedded player bridge
   UI/         SwiftUI mixer controls, decks, waveforms, and streaming screen

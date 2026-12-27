@@ -77,6 +77,8 @@ struct DeckView: View {
             LEDReadout(text: bpmString, color: accent)
                 .opacity(deck.effectiveBPM == nil ? 0.45 : deck.beatgridDetected ? 1 : 0.65)
             Spacer(minLength: 0)
+            BeatLoopControl(deck: deck, accent: accent).frame(maxWidth: 150, maxHeight: 36)
+            Spacer(minLength: 0)
             Button {
                 showElapsed.toggle()
                 Haptics.detent()
@@ -162,6 +164,7 @@ struct DeckView: View {
             KnobView(value: $deck.eqHigh, label: "HIGH", accent: accent)
             KnobView(value: $deck.eqMid, label: "MID", accent: accent)
             KnobView(value: $deck.eqLow, label: "LOW", accent: accent)
+            KnobView(value: $deck.filter, range: -1...1, label: "FILTER", accent: accent)
         }
     }
 
@@ -170,6 +173,7 @@ struct DeckView: View {
             TransportControls(deck: deck, syncWith: syncWith, accent: accent, compact: compact)
             FaderView(value: $deck.volume, label: "VOL", accent: accent)
                 .frame(width: compact ? 28 : 44)
+            LevelMeter(level: deck.level).frame(width: 6)
         }
         .frame(height: compact ? 74 : 96)
     }
@@ -184,7 +188,9 @@ struct DeckView: View {
                 }
             case .failed(let message):
                 Text(message).font(.caption2).foregroundStyle(.red).lineLimit(1)
-            default:
+            case .loaded:
+                TrackOverview(deck: deck)
+            case .empty:
                 Color.clear
             }
         }
