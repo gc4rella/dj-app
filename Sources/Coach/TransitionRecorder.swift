@@ -108,6 +108,8 @@ struct TransitionRecorder {
     private func finishedTransition() -> Transition? {
         guard let start = overlapStart, let solo, overlapEnd + 1 < samples.count,
               samples[overlapEnd + 1].audible == .only(solo.other),
+              // Going back to the old track, even after a moment of the new one, isn't a handover.
+              !samples[(overlapEnd + 1)...].contains(where: { $0.audible == .only(solo) }),
               samples[overlapEnd].time - samples[start].time >= Self.minimumOverlap else { return nil }
         return Transition(samples: samples, overlap: start...overlapEnd, incoming: solo.other)
     }

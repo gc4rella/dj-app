@@ -66,6 +66,16 @@ final class TransitionRecorderTests: XCTestCase {
         XCTAssertTrue(pulledBack.compactMap { recorder.add($0) }.isEmpty)
     }
 
+    func testSwitchingBackAfterAMomentOfTheNewTrackIsNotATransition() {
+        var samples = MixScript(overlap: 3).samples() // B alone from 8 s
+        for i in samples.indices where samples[i].time >= 8.5 {
+            samples[i].a.isPlaying = true
+            samples[i].b.isPlaying = false
+        }
+        var recorder = TransitionRecorder()
+        XCTAssertTrue(samples.compactMap { recorder.add($0) }.isEmpty)
+    }
+
     func testBothDecksStartedTogetherIsNotATransition() {
         let samples = MixScript().samples().filter { $0.time >= 5 }
         var recorder = TransitionRecorder()
@@ -232,6 +242,19 @@ final class BassMapTests: XCTestCase {
         XCTAssertFalse(map.hasBass(at: 2))
         XCTAssertTrue(map.hasBass(at: 6))
         XCTAssertFalse(map.hasBass(at: 100))
+    }
+
+    func testStaysInTimeOverALongTrack() {
+        // Bass starts at exactly 600 s.
+        let rate = 44_100.0
+        let samples = (0..<Int(610 * rate)).map { i -> Float in
+            i < Int(600 * rate) ? 0 : Float(0.5 * sin(2 * .pi * 60 * Double(i) / rate))
+        }
+        let buffer = TrackBuffer(channelCount: 1, frameCount: samples.count, sampleRate: rate)
+        buffer.copyChannel(0, from: samples)
+        let map = BassMap(buffer: buffer)
+        XCTAssertFalse(map.hasBass(at: 599))
+        XCTAssertTrue(map.hasBass(at: 601))
     }
 
     func testSilentAndEmptyTracksHaveNoBass() {

@@ -28,11 +28,15 @@ struct BassMap: Equatable, Sendable {
         vDSP_desamp(buffer.channelPointer(0), vDSP_Stride(decimation), window, &low,
                     vDSP_Length(lowCount), vDSP_Length(taps))
 
-        let perStep = max(1, Int(Self.step * buffer.sampleRate / Double(decimation)))
-        let levels: [Float] = stride(from: 0, to: lowCount, by: perStep).map { start in
+        // Each boundary comes from its own time: a step isn't a whole number of values, and
+        // rounding it once would put the flags seconds out by the end of a track.
+        let perStep = Self.step * buffer.sampleRate / Double(decimation)
+        let levels: [Float] = (0..<max(1, Int(Double(lowCount) / perStep))).map { index in
+            let start = Int(Double(index) * perStep)
+            let end = min(lowCount, max(start + 1, Int(Double(index + 1) * perStep)))
             var rms: Float = 0
             low.withUnsafeBufferPointer {
-                vDSP_rmsqv($0.baseAddress! + start, 1, &rms, vDSP_Length(min(perStep, lowCount - start)))
+                vDSP_rmsqv($0.baseAddress! + start, 1, &rms, vDSP_Length(end - start))
             }
             return rms
         }
