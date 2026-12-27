@@ -59,11 +59,13 @@ struct DeckView: View {
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(DJ.edge, lineWidth: 1))
         // LED strip along the top: the deck's identity, brighter while playing.
         .overlay(alignment: .top) {
-            Capsule().fill(accent.opacity(deck.isPlaying ? 1 : 0.35))
-                .frame(width: 56, height: 3)
-                .shadow(color: accent.opacity(deck.isPlaying ? 0.9 : 0), radius: 4)
-                .offset(y: 5)
-                .animation(.easeOut(duration: 0.25), value: deck.isPlaying)
+            if showsHeader {   // otherwise the loop button sits right there
+                Capsule().fill(accent.opacity(deck.isPlaying ? 1 : 0.35))
+                    .frame(width: 56, height: 3)
+                    .shadow(color: accent.opacity(deck.isPlaying ? 0.9 : 0), radius: 4)
+                    .offset(y: 5)
+                    .animation(.easeOut(duration: 0.25), value: deck.isPlaying)
+            }
         }
     }
 
