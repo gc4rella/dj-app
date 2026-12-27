@@ -12,6 +12,8 @@ struct LandscapeConsole: View {
     var onListen: () -> Void
 
     private let mixerWidth: CGFloat = 196
+    /// Gives way on the narrowest phones so both transport rows keep full-size buttons.
+    private var crossfaderWidth: CGFloat { min(mixerWidth, size.width - 500) }
 
     static func fits(_ size: CGSize) -> Bool {
         size.width >= 600 && size.height < 500
@@ -62,7 +64,7 @@ struct LandscapeConsole: View {
                     BeatLoopControl(deck: deckA, accent: DJ.accentA)
                 }
                 .frame(maxWidth: .infinity)
-                CrossfaderView(value: $mixer.crossfader).frame(width: mixerWidth)
+                CrossfaderView(value: $mixer.crossfader).frame(width: crossfaderWidth)
                 HStack(spacing: 8) {
                     BeatLoopControl(deck: deckB, accent: DJ.accentB)
                     TransportControls(deck: deckB, accent: DJ.accentB, compact: true)

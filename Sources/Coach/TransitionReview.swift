@@ -24,9 +24,12 @@ struct TransitionScorer {
     static let bassClashSeconds = 4.0
     static let loudnessChange = 4.0
     static let loudnessDip = 6.0
-    /// Beats closer than `tightBeats` sound like one; from `looseBeats` they gallop.
-    static let tightBeats = 0.015
-    static let looseBeats = 0.030
+    /// Beats within `tightBeats` sound like one; from `looseBeats` they gallop. The gap
+    /// between allows for detected beatgrids being several milliseconds out themselves.
+    static let tightBeats = 0.020
+    static let looseBeats = 0.040
+    /// Tempos further apart than this (1%) can't stay together for more than a few beats.
+    static let tempoMismatch = 0.01
     private static let window = 2.0
 
     let transition: Transition
@@ -137,12 +140,18 @@ struct TransitionScorer {
         // A track mixed at half or double time still has beats to line up.
         let ratio = tempo(newGrid, transition.incoming) / tempo(oldGrid, transition.outgoing)
         if ratio < 0.7 { newGrid.bpm *= 2 } else if ratio > 1.4 { oldGrid.bpm *= 2 }
+        let newTempo = tempo(newGrid, transition.incoming), oldTempo = tempo(oldGrid, transition.outgoing)
+        if abs(newTempo / oldTempo - 1) > Self.tempoMismatch {
+            return .bad(severity: 1, .init(
+                problem: String(format: "The tracks were at different speeds: %.1f and %.1f BPM.", oldTempo, newTempo),
+                advice: "Match \(newDeck) to \(oldDeck) with SYNC or the tempo fader before you bring it in."))
+        }
 
         let offsets = windows().compactMap { beatOffset(in: $0, old: oldGrid, new: newGrid) }
         guard let first = offsets.first, let worst = offsets.max(by: { abs($0) < abs($1) }) else { return nil }
-        let milliseconds = "\(Int((abs(worst) * 1000).rounded())) ms"
+        let milliseconds = "about \(Int((abs(worst) * 1000).rounded())) ms"
         if abs(worst) <= Self.tightBeats {
-            return .good("Your beats stayed within \(milliseconds) of each other.")
+            return .good("Your beats stayed tight together.")
         }
         guard abs(worst) >= Self.looseBeats else { return nil }
         let severity = min(1, 0.4 + abs(worst) / 0.2)

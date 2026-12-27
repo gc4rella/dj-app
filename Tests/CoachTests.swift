@@ -205,13 +205,13 @@ final class TransitionScorerTests: XCTestCase {
 
     func testTightBeatsArePraised() throws {
         let review = try beatReview(offset: 0.005)
-        XCTAssertEqual(review?.praise, "Your beats stayed within 5 ms of each other.")
+        XCTAssertEqual(review?.praise, "Your beats stayed tight together.")
         XCTAssertNil(review?.fix)
     }
 
     func testOffsetBeatsSayWhichWayToPush() throws {
         let ahead = try XCTUnwrap(beatReview(offset: 0.060)?.fix)
-        XCTAssertEqual(ahead.problem, "Your beats were 60 ms apart.")
+        XCTAssertEqual(ahead.problem, "Your beats were about 60 ms apart.")
         XCTAssertTrue(ahead.advice.hasPrefix("Deck B ran ahead."))
         let behind = try XCTUnwrap(beatReview(offset: -0.060)?.fix)
         XCTAssertTrue(behind.advice.hasPrefix("Deck B ran behind."))
@@ -221,6 +221,11 @@ final class TransitionScorerTests: XCTestCase {
         // 0.4% fast for 16 s ends about 64 ms ahead; the last window's median is about 60.
         let fix = try XCTUnwrap(beatReview(offset: 0, tempoPercent: 0.4)?.fix)
         XCTAssertTrue(fix.problem.hasPrefix("Your beats drifted"), fix.problem)
+    }
+
+    func testUnmatchedTemposAreNamed() throws {
+        let fix = try XCTUnwrap(beatReview(offset: 0, incomingBPM: 126)?.fix)
+        XCTAssertEqual(fix.problem, "The tracks were at different speeds: 120.0 and 126.0 BPM.")
     }
 
     func testHalfTimeTracksStillLineUp() throws {
@@ -283,7 +288,8 @@ final class CoachModelTests: XCTestCase {
         deckA = DeckViewModel(id: "A", deck: Deck())
         deckB = DeckViewModel(id: "B", deck: Deck())
         mixer = MixerViewModel(deckA: deckA, deckB: deckB)
-        coach = CoachModel(deckA: deckA, deckB: deckB, mixer: mixer, defaults: defaults)
+        coach = CoachModel(deckA: deckA, deckB: deckB, mixer: mixer, defaults: defaults,
+                           trustedBeatgrid: { _ in nil })
         clock = 0
         for deck in [deckA!, deckB!] {
             deck.load(url: track)
@@ -303,7 +309,9 @@ final class CoachModelTests: XCTestCase {
     private func run(seconds: Double) {
         for _ in 0..<Int(seconds / 0.05) {
             clock += 0.05
-            for deck in [deckA!, deckB!] where deck.isPlaying { deck.seek(toSeconds: deck.playheadSeconds + 0.05) }
+            for deck in [deckA!, deckB!] where deck.isPlaying { {
+                deck.seek(toSeconds: deck.playheadSeconds + 0.05 * rate(forTempoPercent: deck.tempoPercent))
+            }
             coach.tick(time: clock)
         }
     }
@@ -334,6 +342,43 @@ final class CoachModelTests: XCTestCase {
         XCTAssertTrue(deckA.isPlaying)
         XCTAssertFalse(deckB.isPlaying)
         XCTAssertEqual(deckA.eqHigh, 0)
+    }
+
+    /// Mixes a 128 BPM track into a 124 BPM one with its kicks `offset` seconds ahead,
+    /// placed by where the kicks really are, then judged through real beat detection.
+    private func reviewOfDetectedBeats(offset: Double) async throws -> TransitionReview? {
+        let faster = FileManager.default.temporaryDirectory.appendingPathComponent("coach_\(UUID().uuidString).wav")
+        try DemoLoopGenerator.writeFourOnFloor(to: faster, bpm: 128, bars: 32)
+        defer { try? FileManager.default.removeItem(at: faster) }
+        deckB.load(url: faster)
+        let deadline = Date().addingTimeInterval(30)
+        while deckB.bassMap == nil || !deckA.beatgridDetected || !deckB.beatgridDetected {
+            guard Date() < deadline else { XCTFail("analysis timed out"); return nil }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        coach = CoachModel(deckA: deckA, deckB: deckB, mixer: mixer, defaults: defaults)
+        deckB.tempoPercent = (124.0 / 128 - 1) * 100
+        deckB.eqLow = -24
+        deckA.togglePlay()
+        run(seconds: 6)
+        let beatsPlayed = deckA.playheadSeconds * 124 / 60
+        deckB.seek(toSeconds: (beatsPlayed + offset * 124 / 60) * 60 / 128)
+        deckB.togglePlay()
+        run(seconds: 12)
+        deckA.pause()
+        run(seconds: 5)
+        return coach.card?.review
+    }
+
+    func testDetectedBeatsThatLineUpArePraised() async throws {
+        let review = try await reviewOfDetectedBeats(offset: 0)
+        XCTAssertEqual(review?.praise, "Your beats stayed tight together.")
+        XCTAssertNil(review?.fix)
+    }
+
+    func testDetectedBeatsThatClashAreTheThingToFix() async throws {
+        let fix = try await reviewOfDetectedBeats(offset: 0.08)?.fix
+        XCTAssertEqual(fix?.advice, "Deck B ran ahead. Hold its − button until the kicks land together.")
     }
 
     func testCardGoesAwayWhenTheNextMixStarts() {

@@ -34,12 +34,19 @@ final class CoachModel: ObservableObject {
     /// outgoing deck may already hold its next track when a transition is reviewed.
     private var facts: [DeckSide: (loadID: Int, track: TrackFacts)] = [:]
 
-    /// `trustedBeatgrid` returns a deck's grid only when it is accurate enough to judge
-    /// a DJ by. Until detection can say how sure it is, no grid qualifies and the beat
-    /// check stays off: telling someone their good mix was off would be worse than silence.
+    /// Clear dance beats measure 0.5 to 0.9. Telling someone their good mix was off is
+    /// worse than silence, so tracks with a vaguer beat get no beat feedback.
+    static let minimumBeatConfidence = 0.4
+
+    /// The deck's beatgrid, if it is reliable enough to judge a DJ by. A tempo read from
+    /// a filename has no confidence, so it never qualifies.
+    static func confidentBeatgrid(_ deck: DeckViewModel) -> Beatgrid? {
+        deck.beatgrid.flatMap { $0.confidence >= minimumBeatConfidence ? $0 : nil }
+    }
+
     init(deckA: DeckViewModel, deckB: DeckViewModel, mixer: MixerViewModel,
          defaults: UserDefaults = .standard,
-         trustedBeatgrid: @escaping @MainActor (DeckViewModel) -> Beatgrid? = { _ in nil }) {
+         trustedBeatgrid: @escaping @MainActor (DeckViewModel) -> Beatgrid? = CoachModel.confidentBeatgrid) {
         self.deckA = deckA
         self.deckB = deckB
         self.mixer = mixer
