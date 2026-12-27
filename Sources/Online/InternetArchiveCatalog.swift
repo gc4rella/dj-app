@@ -34,11 +34,14 @@ struct InternetArchiveCatalog: OnlineCatalog {
         let (file, response) = try await session.download(for: Self.request(track.downloadURL))
         do {
             try Self.check(response)
+            let named = file.deletingLastPathComponent()
+                .appendingPathComponent("\(UUID().uuidString).\(track.downloadURL.pathExtension)")
+            try FileManager.default.moveItem(at: file, to: named)
+            return named
         } catch {
             try? FileManager.default.removeItem(at: file)
             throw error
         }
-        return file
     }
 
     // MARK: - Requests

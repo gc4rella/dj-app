@@ -1,3 +1,4 @@
+import AVFAudio
 import XCTest
 @testable import DJApp
 
@@ -76,7 +77,9 @@ final class LibraryViewModelTests: XCTestCase {
 
     func testOnlineSaveDownloadsOnceThenReusesLibraryCopy() async throws {
         let library = LibraryViewModel(directory: libraryDir)
-        let catalog = StubCatalog(file: try makeFile("tmp/stub", "audio"))
+        let file = root.appendingPathComponent("stub.wav")
+        try DemoLoopGenerator.writeFourOnFloor(to: file, bpm: 120, bars: 1)
+        let catalog = StubCatalog(file: file)
         let online = OnlineLibraryViewModel(library: library, catalog: catalog)
 
         let first = await online.save(track)
@@ -86,6 +89,44 @@ final class LibraryViewModelTests: XCTestCase {
         let second = await online.save(track)
         XCTAssertEqual(second, first)
         XCTAssertNil(online.downloadError)
+    }
+
+    func testDownloadLongerThanTheCatalogueSaidIsRejected() async throws {
+        // 16 minutes at a tiny sample rate: small on disk, too long for a deck.
+        let file = root.appendingPathComponent("long.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let frames = AVAudioFrameCount(16 * 60 * 8_000)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        do { try AVAudioFile(forWriting: file, settings: format.settings).write(from: buffer) }
+
+        let library = LibraryViewModel(directory: libraryDir)
+        let online = OnlineLibraryViewModel(library: library, catalog: StubCatalog(file: file))
+        let ref = await online.save(track)
+        XCTAssertNil(ref)
+        XCTAssertEqual(online.downloadError, OnlineCatalogError.tooLong.localizedDescription)
+        XCTAssertTrue(imported(library).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testDownloadThatIsNotAudioIsRejected() async throws {
+        let library = LibraryViewModel(directory: libraryDir)
+        let online = OnlineLibraryViewModel(
+            library: library, catalog: StubCatalog(file: try makeFile("page.mp3", "<html></html>")))
+        let ref = await online.save(track)
+        XCTAssertNil(ref)
+        XCTAssertNotNil(online.downloadError)
+        XCTAssertTrue(imported(library).isEmpty)
+    }
+
+    func testShowMoreContinuesTheSubmittedSearch() async {
+        let online = OnlineLibraryViewModel(library: LibraryViewModel(directory: libraryDir),
+                                            catalog: StubCatalog(file: nil))
+        online.query = "dub"
+        await online.search()
+        online.query = "edited but not submitted"
+        await online.loadMore()
+        XCTAssertEqual(online.releases.map(\.title), ["dub", "dub"])
     }
 
     func testSearchSkipsPagesEmptiedByLicenceFiltering() async throws {
@@ -114,7 +155,7 @@ private struct StubCatalog: OnlineCatalog {
     func search(_ query: String, commercialUseOnly: Bool, page: Int) async throws -> OnlineSearchPage {
         guard page > emptyPages else { return OnlineSearchPage(releases: [], hasMore: true) }
         let release = OnlineRelease(
-            id: "page\(page)", title: "t", artist: nil,
+            id: "page\(page)", title: query, artist: nil,
             license: ContentLicense(licenseURL: "https://creativecommons.org/licenses/by/4.0/")!,
             pageURL: URL(string: "https://archive.org/details/page\(page)")!)
         return OnlineSearchPage(releases: [release], hasMore: true)

@@ -18,6 +18,9 @@ final class OnlineLibraryViewModel: ObservableObject {
     private let catalog: any OnlineCatalog
     private let library: LibraryViewModel
     private var page = 1
+    /// What the listed releases were searched with. "Show more" continues this search even
+    /// if the field has been edited since.
+    private var submitted = (query: "", commercialUseOnly: false)
     /// Bumped per search; results of a superseded search are dropped.
     private var searchGeneration = 0
     private var openReleaseID: String?
@@ -28,6 +31,7 @@ final class OnlineLibraryViewModel: ObservableObject {
     }
 
     func search() async {
+        submitted = (query, commercialUseOnly)
         releases = []
         hasMore = false
         await loadPage(1)
@@ -41,6 +45,7 @@ final class OnlineLibraryViewModel: ObservableObject {
     private func loadPage(_ number: Int) async {
         searchGeneration += 1
         let generation = searchGeneration
+        let (query, commercialUseOnly) = submitted
         searchPhase = .loading
         do {
             var number = number
@@ -93,9 +98,12 @@ final class OnlineLibraryViewModel: ObservableObject {
         defer { downloadingID = nil }
         do {
             let file = try await catalog.download(track)
-            guard !Task.isCancelled else {
+            do {
+                try await Task.detached { try OnlineTrack.checkFitsOnDeck(file) }.value
+                try Task.checkCancellation()
+            } catch {
                 try? FileManager.default.removeItem(at: file)
-                return nil
+                throw error
             }
             return try library.addDownload(track, from: file)
         } catch {
