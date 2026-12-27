@@ -135,6 +135,8 @@ struct LibraryView: View {
                     .foregroundStyle(DJ.textDim)
             }
             .frame(minHeight: 44)
+            // Without this, a tap on the empty space between title and BPM does nothing.
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .listRowBackground(DJ.panel)
