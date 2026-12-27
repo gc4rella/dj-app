@@ -25,6 +25,15 @@ struct Beatgrid: Equatable, Sendable {
         firstBeatOffset + ((seconds - firstBeatOffset) / secondsPerBeat).rounded() * secondsPerBeat
     }
 
+    /// The same beats, with bars counted from the beat nearest `seconds`.
+    func startingBar(near seconds: Double) -> Beatgrid {
+        var grid = self
+        let bar = 4 * secondsPerBeat
+        let intoBar = nearestBeat(to: seconds).truncatingRemainder(dividingBy: bar)
+        grid.firstBeatOffset = intoBar < 0 ? intoBar + bar : intoBar
+        return grid
+    }
+
     /// All beat times inside `range`, flagged as downbeat every 4th beat.
     func beats(in range: ClosedRange<Double>) -> [(seconds: Double, isDownbeat: Bool)] {
         guard bpm > 0, secondsPerBeat > 0 else { return [] }

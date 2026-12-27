@@ -27,6 +27,9 @@ final class DeckViewModel: ObservableObject, Identifiable {
     @Published private(set) var beatgrid: Beatgrid?
     /// True once `beatgrid` comes from audio analysis (vs. the filename estimate).
     @Published private(set) var beatgridDetected = false
+    /// True once the DJ has marked where bars start on this track. Detection finds beats
+    /// but not which one is the first of the bar, so until then bar lines are a guess.
+    @Published private(set) var barStartConfirmed = false
 
     @Published var tempoPercent: Double = 0 { didSet { deck.setRate(rate(forTempoPercent: tempoPercent)) } }
     @Published var eqLow: Double = 0  { didSet { pushEQ() } }
@@ -40,20 +43,29 @@ final class DeckViewModel: ObservableObject, Identifiable {
     /// Set by MixerViewModel to recompute combined gain when volume changes.
     var onVolumeChange: ((DeckViewModel) -> Void)?
 
-    init(id: String, deck: Deck) { self.id = id; self.deck = deck }
+    init(id: String, deck: Deck, defaults: UserDefaults = .standard) {
+        self.id = id
+        self.deck = deck
+        self.defaults = defaults
+    }
+
+    private let defaults: UserDefaults
+    private static let barStartsKey = "barStartSecondsByTrack"
+    /// Library id of the loaded track; nil for a bare file, whose bar start isn't remembered.
+    private var trackID: String?
 
     /// Bumped per load; async work from a superseded load checks it and bails.
     private var loadGeneration = 0
 
     func load(track: TrackRef) {
-        load(url: track.url, displayTitle: track.title)
+        load(url: track.url, displayTitle: track.title, trackID: track.id)
     }
 
     func load(url: URL) {
-        load(url: url, displayTitle: nil)
+        load(url: url, displayTitle: nil, trackID: nil)
     }
 
-    private func load(url: URL, displayTitle: String?) {
+    private func load(url: URL, displayTitle: String?, trackID: String?) {
         loadState = .loading
         loadGeneration += 1
         let generation = loadGeneration
@@ -63,6 +75,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
                 guard generation == loadGeneration else { return }
                 deck.load(loaded.buffer)
                 beatLoop = nil
+                self.trackID = trackID
                 metadata = loaded.metadata
                 if let displayTitle { metadata.title = displayTitle }
                 bins = loaded.bins
@@ -70,7 +83,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
                 positionSeconds = 0
                 cuePointSeconds = 0
                 isPlaying = false
-                beatgrid = loaded.metadata.bpm.map { Beatgrid(bpm: $0, firstBeatOffset: 0) }
+                showGrid(loaded.metadata.bpm.map { Beatgrid(bpm: $0, firstBeatOffset: 0) })
                 beatgridDetected = false
                 loadState = .loaded
 
@@ -79,7 +92,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
                     BeatAnalyzer.analyze(buffer: buffer)
                 }.value
                 guard generation == loadGeneration, let detected else { return }
-                beatgrid = detected
+                showGrid(detected)
                 beatgridDetected = true
             } catch {
                 guard generation == loadGeneration else { return }
@@ -103,6 +116,29 @@ final class DeckViewModel: ObservableObject, Identifiable {
         guard loadState == .loaded else { return }
         isLooping.toggle()
         deck.setLooping(isLooping)
+    }
+
+    // MARK: - Bar start
+
+    /// Use a grid, counting bars from where the DJ marked them on this track, if they did.
+    private func showGrid(_ grid: Beatgrid?) {
+        let marked = trackID.flatMap { savedBarStarts[$0] }
+        barStartConfirmed = grid != nil && marked != nil
+        beatgrid = marked.flatMap { grid?.startingBar(near: $0) } ?? grid
+    }
+
+    /// Count bars from the beat nearest the playhead, and remember it for this track.
+    func setBarStart() {
+        guard loadState == .loaded, let grid = beatgrid else { return }
+        let position = playheadSeconds
+        beatgrid = grid.startingBar(near: position)
+        barStartConfirmed = true
+        if let trackID { savedBarStarts[trackID] = position }
+    }
+
+    private var savedBarStarts: [String: Double] {
+        get { defaults.dictionary(forKey: Self.barStartsKey) as? [String: Double] ?? [:] }
+        set { defaults.set(newValue, forKey: Self.barStartsKey) }
     }
 
     // MARK: - Beat loops
