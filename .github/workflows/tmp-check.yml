@@ -33,7 +33,7 @@ jobs:
           # Trace who starts and stops the deck; these edits live only on this runner.
           sed -i '' 's/^    func play()  { /    func play()  { NSLog("DECKTRACE play"); /; s/^    func pause() { /    func pause() { NSLog("DECKTRACE pause"); /' Sources/Audio/Deck.swift
           sed -i '' 's/^    func togglePlay() {/    func togglePlay() { NSLog("DECKTRACE toggle state=\\(loadState) playing=\\(deck.isPlaying)")/' Sources/State/DeckViewModel.swift
-          sed -i '' 's/private func handleInterruption(_ note: Notification) {/&; NSLog("DECKTRACE interruption \\(note.userInfo ?? [:])")/' Sources/Audio/AudioGraph.swift
+          sed -i '' 's/private func handleInterruption(_ note: Notification) {/& NSLog("DECKTRACE interruption \\(note.userInfo ?? [:])")/' Sources/Audio/AudioGraph.swift
           grep -rn DECKTRACE Sources
           ruby -e "require 'xcodeproj'" 2>/dev/null || sudo gem install xcodeproj --no-document
           ruby .tmpui/gen.rb
