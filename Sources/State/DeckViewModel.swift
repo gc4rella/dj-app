@@ -20,6 +20,8 @@ final class DeckViewModel: ObservableObject, Identifiable {
     @Published private(set) var positionSeconds: Double = 0
     @Published private(set) var durationSeconds: Double = 0
     @Published var bins: [WaveformBin] = []
+    /// The whole track in a few hundred bins, for the overview strip.
+    @Published private(set) var overview: [WaveformBin] = []
     /// Hot-cue position CUE returns to; set with a long-press on CUE.
     @Published private(set) var cuePointSeconds: Double = 0
     /// Beat map: seeded instantly from filename BPM when present, replaced by
@@ -79,6 +81,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
                 metadata = loaded.metadata
                 if let displayTitle { metadata.title = displayTitle }
                 bins = loaded.bins
+                overview = overviewBins(loaded.bins, columns: 300)
                 durationSeconds = loaded.durationSeconds
                 positionSeconds = 0
                 cuePointSeconds = 0

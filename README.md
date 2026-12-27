@@ -8,7 +8,7 @@ DJApp is a native SwiftUI two-deck DJ mixer for iPhone, iPad, and macOS. It has 
 - Beat loops from 1/4 to 32 beats, snapped to the detected beat grid, plus whole-track repeat
 - Per-deck level meters
 - Equal-power crossfader and per-deck gain
-- Waveforms with playhead, cue point, and detected beat-grid markers
+- Waveforms colored by bass, mids and highs, with a full-track overview, playhead, cue point, and detected beat-grid markers
 - BPM detection and tempo/phase sync
 - Forward and reverse audible scratching from the platter
 - Four procedurally generated, royalty-free demo loops loaded on first launch

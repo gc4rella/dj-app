@@ -16,6 +16,15 @@ enum DJ {
     static let accentA = Color(red: 0.15, green: 0.85, blue: 1.0)
     static let accentB = Color(red: 1.0, green: 0.65, blue: 0.15)
 
+    /// Waveform colors: bass in the deck's own accent, mids and highs shared by both decks.
+    static func waveform(_ band: WaveformBand, accent: Color) -> Color {
+        switch band {
+        case .low: accent
+        case .mid: Color(red: 0.93, green: 0.36, blue: 0.72)
+        case .high: Color(white: 0.92)
+        }
+    }
+
     static func accent(forDeckID id: String) -> Color { id == "B" ? accentB : accentA }
 }
 
