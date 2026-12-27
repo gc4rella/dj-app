@@ -5,7 +5,7 @@ import Foundation
 /// Owns the engine, audio session, and the two decks. Each deck runs EQ -> gain into a
 /// master mixer, then a peak limiter, so two loud tracks can't clip the output.
 final class AudioGraph: @unchecked Sendable {
-    let engine = AVAudioEngine()
+    let engine: AVAudioEngine
     let deckA = Deck()
     let deckB = Deck()
     private let master = AVAudioMixerNode()
@@ -25,7 +25,10 @@ final class AudioGraph: @unchecked Sendable {
     /// False while the app has deliberately let the engine sleep. Main thread only.
     private var shouldRun = false
 
-    init() {
+    /// Tests pass an engine already set to offline rendering: wiring reaches for the main
+    /// mixer, which opens the sound hardware on an ordinary engine.
+    init(engine: AVAudioEngine = AVAudioEngine()) {
+        self.engine = engine
         configureSession()
         engine.attach(master)
         engine.attach(limiter)
