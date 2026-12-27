@@ -6,6 +6,7 @@ struct LandscapeConsole: View {
     let deckA: DeckViewModel
     let deckB: DeckViewModel
     @ObservedObject var mixer: MixerViewModel
+    let coach: CoachModel
     var size: CGSize
     var onBrowse: (DeckViewModel) -> Void
     var onListen: () -> Void
@@ -28,6 +29,7 @@ struct LandscapeConsole: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open the YouTube player")
+                CoachButton(coach: coach, height: 36)
                 ConsoleHeader(deck: deckB, mirrored: true) { onBrowse(deckB) }
             }
             .frame(height: 36)

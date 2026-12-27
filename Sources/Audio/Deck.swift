@@ -57,6 +57,7 @@ final class Deck: @unchecked Sendable {
     private let looping = AtomicFlag(false)
     private let loopRegion = AtomicBits(0)          // packed LoopRegion, 0 = no beat loop
     private let peak = AtomicDouble(0)              // latest post-EQ peak, written by the meter tap
+    private let rms = AtomicDouble(0)               // latest post-EQ RMS, written by the meter tap
     private let scratching = AtomicFlag(false)
     private let scratchMoved = AtomicFlag(false)
     private let scratchHandoffTarget = AtomicDouble(0)
@@ -341,20 +342,29 @@ final class Deck: @unchecked Sendable {
     /// Measure the level after EQ and filter. Call once the EQ is attached and connected.
     func installMeter() {
         let peak = self.peak
+        let rms = self.rms
         eq.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
             guard let channels = buffer.floatChannelData else { return }
             var highest: Float = 0
+            var power: Float = 0
             for c in 0..<Int(buffer.format.channelCount) {
                 var channelPeak: Float = 0
                 vDSP_maxmgv(channels[c], 1, &channelPeak, vDSP_Length(buffer.frameLength))
                 highest = max(highest, channelPeak)
+                var channelPower: Float = 0
+                vDSP_measqv(channels[c], 1, &channelPower, vDSP_Length(buffer.frameLength))
+                power += channelPower / Float(buffer.format.channelCount)
             }
             peak.store(Double(highest))
+            rms.store(Double(power).squareRoot())
         }
     }
 
     /// Latest linear peak after EQ and filter, before the volume fader.
     var peakLevel: Double { peak.load() }
+
+    /// Latest linear RMS after EQ and filter, before the volume fader.
+    var rmsLevel: Double { rms.load() }
 
     /// Odd epochs mark a main-thread control transaction; the render thread never
     /// publishes a playhead calculated across one of these transactions.

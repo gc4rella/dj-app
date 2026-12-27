@@ -27,6 +27,8 @@ final class DeckViewModel: ObservableObject, Identifiable {
     @Published private(set) var beatgrid: Beatgrid?
     /// True once `beatgrid` comes from audio analysis (vs. the filename estimate).
     @Published private(set) var beatgridDetected = false
+    /// Where the track has bass, for the mixing coach. Nil until it has been worked out.
+    private(set) var bassMap: BassMap?
 
     @Published var tempoPercent: Double = 0 { didSet { deck.setRate(rate(forTempoPercent: tempoPercent)) } }
     @Published var eqLow: Double = 0  { didSet { pushEQ() } }
@@ -43,7 +45,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
     init(id: String, deck: Deck) { self.id = id; self.deck = deck }
 
     /// Bumped per load; async work from a superseded load checks it and bails.
-    private var loadGeneration = 0
+    private(set) var loadGeneration = 0
 
     func load(track: TrackRef) {
         load(url: track.url, displayTitle: track.title)
@@ -57,6 +59,7 @@ final class DeckViewModel: ObservableObject, Identifiable {
         loadState = .loading
         loadGeneration += 1
         let generation = loadGeneration
+        bassMap = nil
         Task {
             do {
                 let loaded = try await TrackLoader.load(url: url, binsPerSecond: 200)
@@ -75,6 +78,10 @@ final class DeckViewModel: ObservableObject, Identifiable {
                 loadState = .loaded
 
                 let buffer = loaded.buffer
+                Task {
+                    let map = await Task.detached(priority: .utility) { BassMap(buffer: buffer) }.value
+                    if generation == loadGeneration { bassMap = map }
+                }
                 let detected = await Task.detached(priority: .utility) {
                     BeatAnalyzer.analyze(buffer: buffer)
                 }.value
@@ -266,6 +273,33 @@ final class DeckViewModel: ObservableObject, Identifiable {
         let measured = isPlaying || isScratching ? deck.peakLevel * volume : 0
         let next = meterStep(from: level, measured: measured)
         if next != level { level = next }
+    }
+
+    // MARK: - Mixing coach
+
+    /// This deck's state right now, for the coach's recording of a transition.
+    func sample(crossfaderGain: Double) -> DeckSample {
+        DeckSample(loadID: loadGeneration, isPlaying: deck.isPlaying, position: playheadSeconds,
+                   tempoPercent: tempoPercent, volume: volume,
+                   eqLow: eqLow, eqMid: eqMid, eqHigh: eqHigh, filter: filter,
+                   isLooping: isLooping, beatLoop: beatLoop,
+                   gain: crossfaderGain * volume, rms: deck.rmsLevel)
+    }
+
+    /// Return to a recorded state, paused. The caller starts the decks, so that two
+    /// of them can be started together.
+    func restore(_ sample: DeckSample) {
+        guard loadState == .loaded else { return }
+        pause()
+        tempoPercent = sample.tempoPercent
+        volume = sample.volume
+        eqLow = sample.eqLow
+        eqMid = sample.eqMid
+        eqHigh = sample.eqHigh
+        filter = sample.filter
+        if isLooping != sample.isLooping { toggleLoop() }
+        movePlayhead(toSeconds: sample.position)
+        if let loop = sample.beatLoop { engageLoop(loop) } else { releaseBeatLoop() }
     }
 
     /// Combined gain set by the mixer (crossfader * volume).

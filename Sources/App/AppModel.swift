@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     let deckB: DeckViewModel
     var mixer: MixerViewModel
     let library = LibraryViewModel()
+    let coach: CoachModel
 
     @Published var engineError: String?
     private var didLoadBundledDefaults = false
@@ -23,7 +24,9 @@ final class AppModel: ObservableObject {
     init() {
         deckA = DeckViewModel(id: "A", deck: graph.deckA)
         deckB = DeckViewModel(id: "B", deck: graph.deckB)
-        mixer = MixerViewModel(deckA: deckA, deckB: deckB)
+        let mixer = MixerViewModel(deckA: deckA, deckB: deckB)
+        self.mixer = mixer
+        coach = CoachModel(deckA: deckA, deckB: deckB, mixer: mixer)
     }
 
     func startAudioAndTicker() {
@@ -60,6 +63,7 @@ final class AppModel: ObservableObject {
     @objc private func tick() {
         deckA.refresh()
         deckB.refresh()
+        coach.tick()
     }
 
     #if DEBUG
