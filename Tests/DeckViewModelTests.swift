@@ -185,6 +185,33 @@ final class DeckViewModelTests: XCTestCase {
         XCTAssertFalse(vm.isLooping)
     }
 
+    func testPlayAfterTheEndStartsAgainFromTheCuePoint() async throws {
+        let url = try writeLoop(bpm: 124)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let vm = DeckViewModel(id: "T", deck: Deck())
+        try await loadAndAnalyze(vm, url: url)
+        vm.seek(toSeconds: 2)
+        vm.setCuePoint()
+
+        vm.seek(toSeconds: vm.durationSeconds)
+        vm.togglePlay()
+        XCTAssertTrue(vm.isPlaying)
+        XCTAssertEqual(vm.playheadSeconds, 2, accuracy: 0.001)
+
+        // A cue point at the very end can't be played from either.
+        vm.pause()
+        vm.seek(toSeconds: vm.durationSeconds)
+        vm.setCuePoint()
+        vm.togglePlay()
+        XCTAssertEqual(vm.playheadSeconds, 0, accuracy: 0.001)
+
+        // Anywhere else, play carries on from where the deck is.
+        vm.pause()
+        vm.seek(toSeconds: 5)
+        vm.togglePlay()
+        XCTAssertEqual(vm.playheadSeconds, 5, accuracy: 0.001)
+    }
+
     func testPauseStopsOldBufferWhileReplacementIsLoading() {
         let deck = Deck()
         let buffer = TrackBuffer(channelCount: EngineFormat.channelCount,
