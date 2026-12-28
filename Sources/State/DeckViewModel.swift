@@ -113,8 +113,23 @@ final class DeckViewModel: ObservableObject, Identifiable {
 
     func togglePlay() {
         guard loadState == .loaded else { return }
-        if deck.isPlaying { deck.pause() } else { deck.play() }
+        if deck.isPlaying {
+            deck.pause()
+        } else {
+            if hasPlayedToTheEnd {
+                // Nothing left to play here: start again from the cue point.
+                movePlayhead(toSeconds: cuePointSeconds < lastPlayableSecond ? cuePointSeconds : 0)
+            }
+            deck.play()
+        }
         isPlaying = deck.isPlaying
+    }
+
+    /// Anything later than this is over before it can be heard.
+    private var lastPlayableSecond: Double { durationSeconds - 0.02 }
+
+    private var hasPlayedToTheEnd: Bool {
+        !isLooping && beatLoop == nil && playheadSeconds >= lastPlayableSecond
     }
 
     func pause() {
