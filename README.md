@@ -14,10 +14,17 @@ DJApp is a native SwiftUI two-deck DJ mixer for iPhone, iPad, and macOS. It has 
 - Four procedurally generated, royalty-free demo loops loaded on first launch
 - Mixing coach: after each transition, one card with what went well, one thing to fix, and a button to try again
 - Local audio import with persisted library entries
+- Search and download of openly licensed releases from the Internet Archive, straight onto a deck
 - Adaptive layouts for compact and wide screens; turn a phone sideways for both decks and the mixer on one screen
 - Separate YouTube video and playlist player for listening and discovery
 
 The YouTube player is intentionally separate from the mixer. YouTube audio is not decoded into the decks, so it cannot be scratched, tempo-adjusted, EQed, or crossfaded with local tracks.
+
+### Online sources
+
+**Find tracks online** in the library searches the Internet Archive's netlabel collection, which needs no account or API key. Only Creative Commons and public-domain releases whose licence permits adaptations are shown. Releases marked non-commercial are labelled, and can be hidden when picking music for a paid gig. Downloaded tracks keep their artist, licence and source link. Tracks over 15 minutes can't be loaded, because a deck holds the whole decoded track in memory.
+
+New sources conform to `OnlineCatalog`. It is only for services whose terms allow their audio to be downloaded and mixed.
 
 ## Requirements
 
@@ -47,7 +54,7 @@ xcodebuild \
   test
 ```
 
-The tests cover audio-buffer handling, DSP helpers, crossfading, waveform binning, track loading, demo-loop generation, beat-grid analysis, sync behavior, scratching, and YouTube URL parsing.
+The tests cover audio-buffer handling, DSP helpers, crossfading, waveform binning, track loading, demo-loop generation, beat-grid analysis, sync behavior, scratching, YouTube URL parsing, licence handling, online catalogue parsing, and library storage.
 
 ## Demo loops
 
@@ -72,6 +79,7 @@ Sources/
   Audio/      Audio graph, decks, DSP, loading, beat analysis, demo generation
   State/      Observable view models and track-library models
   Coach/      Transition recording, scoring, and the feedback card
+  Online/     Openly licensed catalogue search, licences, and downloads
   Streaming/  YouTube media parsing and embedded player bridge
   UI/         SwiftUI mixer controls, decks, waveforms, and streaming screen
   Resources/  Asset catalog and bundled demo loops
